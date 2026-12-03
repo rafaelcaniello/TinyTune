@@ -136,10 +136,46 @@ struct PlayerStatusBanner: View {
     }
 }
 
-struct FooterView: View {
+/// Inline "are you sure?" for quitting (an NSAlert would close the popover).
+struct QuitConfirmation: View {
     @Environment(PlayerStore.self) private var store
+    @Binding var isPresented: Bool
 
     var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "power")
+                .foregroundStyle(.secondary)
+            Text(store.isPlaying ? "Fechar o TinyTune? A música para." : "Fechar o TinyTune?")
+                .font(.caption)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+            Button("Cancelar") { isPresented = false }
+                .keyboardShortcut(.cancelAction)
+            Button("Fechar") { NSApp.terminate(nil) }
+                .buttonStyle(.borderedProminent)
+                .tint(.red)
+                .keyboardShortcut(.defaultAction)
+        }
+        .controlSize(.small)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 8).fill(.primary.opacity(0.07)))
+    }
+}
+
+struct FooterView: View {
+    @Environment(PlayerStore.self) private var store
+    @State private var confirmingQuit = false
+
+    var body: some View {
+        if confirmingQuit {
+            QuitConfirmation(isPresented: $confirmingQuit)
+        } else {
+            footer
+        }
+    }
+
+    private var footer: some View {
         HStack(spacing: 14) {
             if let notice = store.notice, store.errorMessage == nil {
                 Label(notice, systemImage: "checkmark.circle.fill")
@@ -171,7 +207,7 @@ struct FooterView: View {
                 store.route = store.route == .settings ? .main : .settings
             }
             IconButton(systemName: "power", help: "Sair do TinyTune") {
-                NSApp.terminate(nil)
+                confirmingQuit = true
             }
         }
     }

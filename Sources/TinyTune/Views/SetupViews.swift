@@ -77,6 +77,7 @@ struct OnboardingView: View {
 
 struct SettingsView: View {
     @Environment(PlayerStore.self) private var store
+    @State private var confirmingQuit = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -125,9 +126,13 @@ struct SettingsView: View {
 
             Spacer(minLength: 0)
 
-            HStack {
-                Spacer()
-                Button("Sair do TinyTune") { NSApp.terminate(nil) }
+            if confirmingQuit {
+                QuitConfirmation(isPresented: $confirmingQuit)
+            } else {
+                HStack {
+                    Spacer()
+                    Button("Sair do TinyTune") { confirmingQuit = true }
+                }
             }
         }
         .padding(14)
