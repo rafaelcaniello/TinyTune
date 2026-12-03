@@ -44,6 +44,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             observeMenuBarTitle()
             PlayerStore.shared.bootstrap()
         }
+
+        // Diagnostics: launched with TINYTUNE_DEBUG=1, the popover can be toggled
+        // from outside (used to measure memory over many open/close cycles).
+        if ProcessInfo.processInfo.environment["TINYTUNE_DEBUG"] == "1" {
+            let center = DistributedNotificationCenter.default()
+            center.addObserver(
+                self, selector: #selector(togglePopover),
+                name: Notification.Name("TinyTune.debug.togglePopover"), object: nil
+            )
+            center.addObserver(forName: Notification.Name("TinyTune.debug.next"), object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { PlayerStore.shared.next() }
+            }
+            center.addObserver(forName: Notification.Name("TinyTune.debug.search"), object: nil, queue: .main) { note in
+                let text = note.object as? String ?? ""
+                MainActor.assumeIsolated { PlayerStore.shared.searchText = text }
+            }
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
