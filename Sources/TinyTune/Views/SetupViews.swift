@@ -91,14 +91,9 @@ struct SettingsView: View {
                     LabeledContent("Status", value: store.librespot.status.label)
                     LabeledContent("Binário", value: store.librespot.binaryPath ?? "não encontrado")
                     HStack {
-                        Button("Reiniciar") {
-                            Task { await store.startPlayer() }
-                        }
-                        Button("Login alternativo") {
-                            store.librespot.forgetCredentials()
-                            Task { await store.startPlayer(interactive: true) }
-                        }
-                        .help("Usa o login no navegador do próprio librespot, caso o automático falhe.")
+                        Button("Reiniciar") { store.startPlayer() }
+                        Button("Entrar de novo") { store.reloginPlayer() }
+                            .help("Apaga as credenciais do player e abre o login do Spotify no navegador.")
                     }
                     if !store.librespot.logLines.isEmpty {
                         ScrollView {

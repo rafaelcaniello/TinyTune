@@ -48,9 +48,14 @@ Durante o desenvolvimento também dá para rodar com `swift run` ou abrir o `Pac
 
 ## Login do player
 
-Na primeira vez, o TinyTune passa para o librespot o token do seu login (com o escopo `streaming`). Depois disso o librespot guarda as próprias credenciais em `~/Library/Application Support/TinyTune/librespot`, com permissão `700`.
+São dois logins, ambos feitos uma única vez:
 
-Se o player não aparecer, abra **Ajustes → Login alternativo**. Ele usa o login pelo navegador do próprio librespot.
+1. **App:** OAuth com PKCE usando o **seu** Client ID. Libera a Web API para controles, busca e playlists.
+2. **Player (librespot):** o login pelo navegador do próprio librespot, que abre sozinho logo depois do primeiro. O Spotify só aceita o Spotify Connect com credenciais desse fluxo: com o token do app, a sessão autentica, mas o Connect falha com `INVALID_CREDENTIALS`.
+
+As credenciais do player ficam em `~/Library/Application Support/TinyTune/librespot`, com permissão `700`, e são reaproveitadas nas próximas aberturas. Se o player der erro, use **Entrar de novo** no aviso do popover ou em **Ajustes**.
+
+Consumo medido: cerca de 27 MB de RAM para o librespot tocando em segundo plano.
 
 ## Segurança e privacidade
 

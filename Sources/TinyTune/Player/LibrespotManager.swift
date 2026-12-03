@@ -4,6 +4,11 @@ import Observation
 
 /// Runs `librespot` as a headless Spotify Connect device ("TinyTune")
 /// so audio plays on this Mac without the Spotify desktop app.
+///
+/// Sign-in: librespot must use its own OAuth flow (`--enable-oauth`). Spotify
+/// rejects Connect sessions created from a third-party app token
+/// (`INVALID_CREDENTIALS`), so the app's Web API token is never passed here.
+/// After the first sign-in librespot reuses the credentials it caches.
 @MainActor
 @Observable
 final class LibrespotManager {
@@ -21,7 +26,7 @@ final class LibrespotManager {
             case .stopped: "Parado"
             case .starting: "Iniciando…"
             case .running: "Pronto"
-            case .waitingForLogin: "Aguardando login do player…"
+            case .waitingForLogin: "Autorize o player no navegador"
             case .failed(let message): "Erro: \(message)"
             }
         }
@@ -32,10 +37,13 @@ final class LibrespotManager {
 
     private(set) var status: Status = .stopped
     private(set) var logLines: [String] = []
+    /// Sign-in page printed by librespot while waiting for authorization.
+    private(set) var loginURL: URL?
 
     @ObservationIgnored private var process: Process?
     @ObservationIgnored private var stopping = false
-    @ObservationIgnored private var interactiveURLOpened = false
+    @ObservationIgnored private var restartAfterExit = false
+    @ObservationIgnored private var credentialsRejected = false
 
     var binaryPath: String? {
         Self.candidatePaths.first { FileManager.default.isExecutableFile(atPath: $0) }
@@ -44,7 +52,7 @@ final class LibrespotManager {
     var isRunning: Bool { process?.isRunning == true }
 
     var hasCachedCredentials: Bool {
-        FileManager.default.fileExists(atPath: systemCacheDir.appendingPathComponent("credentials.json").path)
+        FileManager.default.fileExists(atPath: credentialsFile.path)
     }
 
     // MARK: - Paths
@@ -55,6 +63,7 @@ final class LibrespotManager {
     }
 
     private var systemCacheDir: URL { supportDir.appendingPathComponent("librespot", isDirectory: true) }
+    private var credentialsFile: URL { systemCacheDir.appendingPathComponent("credentials.json") }
     private var pidFile: URL { supportDir.appendingPathComponent("librespot.pid") }
 
     private var audioCacheDir: URL {
@@ -64,10 +73,7 @@ final class LibrespotManager {
 
     // MARK: - Lifecycle
 
-    /// Starts the player. On first run it signs in with the app's access token
-    /// (needs the `streaming` scope); afterwards librespot reuses its cached credentials.
-    /// `interactive` uses librespot's own browser sign-in as a fallback.
-    func start(accessToken: String?, interactive: Bool = false) {
+    func start() {
         guard !isRunning else { return }
         guard let binary = binaryPath else {
             status = .notInstalled
@@ -77,6 +83,7 @@ final class LibrespotManager {
         killOrphan()
         prepareDirectories()
 
+        let needsLogin = !hasCachedCredentials
         var args = [
             "--name", Self.deviceName,
             "--device-type", "computer",
@@ -87,14 +94,8 @@ final class LibrespotManager {
             "--cache-size-limit", "300M",
             "--initial-volume", "60",
         ]
-        if interactive {
+        if needsLogin {
             args.append("--enable-oauth")
-        } else if !hasCachedCredentials {
-            guard let accessToken else {
-                status = .waitingForLogin
-                return
-            }
-            args += ["--access-token", accessToken]
         }
 
         let process = Process()
@@ -115,7 +116,6 @@ final class LibrespotManager {
         }
         process.terminationHandler = { [weak self] proc in
             let code = proc.terminationStatus
-            pipe.fileHandleForReading.readabilityHandler = nil
             Task { @MainActor in self?.didTerminate(code: code) }
         }
 
@@ -128,36 +128,37 @@ final class LibrespotManager {
 
         self.process = process
         stopping = false
-        interactiveURLOpened = !interactive
-        status = interactive ? .waitingForLogin : .starting
+        credentialsRejected = false
+        loginURL = nil
+        status = needsLogin ? .waitingForLogin : .starting
         try? String(process.processIdentifier).write(to: pidFile, atomically: true, encoding: .utf8)
     }
 
     func stop() {
+        restartAfterExit = false
         guard let process, process.isRunning else { return }
         stopping = true
         process.terminate()
     }
 
-    func restart(accessToken: String?, interactive: Bool = false) {
+    func restart() {
         guard let process, process.isRunning else {
-            start(accessToken: accessToken, interactive: interactive)
+            start()
             return
         }
         stopping = true
-        process.terminationHandler = { [weak self] _ in
-            Task { @MainActor in
-                self?.process = nil
-                self?.start(accessToken: accessToken, interactive: interactive)
-            }
-        }
+        restartAfterExit = true
         process.terminate()
     }
 
     /// Removes librespot's cached Spotify credentials (forces a new sign-in).
     func forgetCredentials() {
         stop()
-        try? FileManager.default.removeItem(at: systemCacheDir.appendingPathComponent("credentials.json"))
+        try? FileManager.default.removeItem(at: credentialsFile)
+    }
+
+    func openLoginPage() {
+        if let loginURL { NSWorkspace.shared.open(loginURL) }
     }
 
     /// Called when the Spotify Web API lists our device.
@@ -182,12 +183,16 @@ final class LibrespotManager {
             logLines.append(line)
 
             if line.contains("Authenticated as") {
-                status = .running
+                loginURL = nil
+                status = .starting
             }
-            if !interactiveURLOpened,
-               let range = line.range(of: #"https://accounts\.spotify\.com/\S+"#, options: .regularExpression),
+            if line.contains("INVALID_CREDENTIALS") {
+                credentialsRejected = true
+            }
+            if loginURL == nil,
+               let range = line.range(of: #"https://accounts\.spotify\.com/authorize\S+"#, options: .regularExpression),
                let url = URL(string: String(line[range])) {
-                interactiveURLOpened = true
+                loginURL = url
                 NSWorkspace.shared.open(url)
             }
         }
@@ -198,13 +203,27 @@ final class LibrespotManager {
 
     private func didTerminate(code: Int32) {
         process = nil
+        loginURL = nil
         try? FileManager.default.removeItem(at: pidFile)
+
+        if restartAfterExit {
+            restartAfterExit = false
+            stopping = false
+            start()
+            return
+        }
         if stopping {
             stopping = false
             status = .stopped
             return
         }
-        let lastError = logLines.last { $0.contains("ERROR") || $0.lowercased().contains("error") }
+        if credentialsRejected {
+            // Stale or unusable credentials: drop them so the next start signs in again.
+            try? FileManager.default.removeItem(at: credentialsFile)
+            status = .failed("credenciais recusadas pelo Spotify. Use “Entrar de novo”.")
+            return
+        }
+        let lastError = logLines.last { $0.contains("ERROR") }
         status = .failed(lastError.map(Self.trimLogPrefix) ?? "librespot encerrou (código \(code))")
     }
 

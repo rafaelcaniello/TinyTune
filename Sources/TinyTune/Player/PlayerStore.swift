@@ -82,7 +82,7 @@ final class PlayerStore {
     func logout() {
         pollTask?.cancel()
         pollTask = nil
-        librespot.stop()
+        librespot.forgetCredentials()
         auth.logout()
         playback = nil
         devices = []
@@ -95,16 +95,21 @@ final class PlayerStore {
     }
 
     private func startSession() {
-        Task {
-            await startPlayer()
-            await loadMyPlaylists()
-        }
+        startPlayer()
         startPolling()
+        Task { await loadMyPlaylists() }
     }
 
-    func startPlayer(interactive: Bool = false) async {
-        let token = try? await auth.validAccessToken()
-        librespot.restart(accessToken: token, interactive: interactive)
+    /// Starts (or restarts) the local player. Without cached credentials,
+    /// librespot opens its own Spotify sign-in page in the browser.
+    func startPlayer() {
+        librespot.restart()
+    }
+
+    /// Discards the player's credentials and signs it in again.
+    func reloginPlayer() {
+        librespot.forgetCredentials()
+        librespot.restart()
     }
 
     private func startPolling() {

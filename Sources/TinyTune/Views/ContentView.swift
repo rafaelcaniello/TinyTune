@@ -23,6 +23,7 @@ struct MainView: View {
     var body: some View {
         VStack(spacing: 14) {
             HeaderView()
+            PlayerStatusBanner()
             NowPlayingView()
             ControlsView()
             Divider()
@@ -68,6 +69,55 @@ struct DeviceBadge: View {
         }
         .font(.caption)
         .foregroundStyle(.secondary)
+    }
+}
+
+/// Shown while the local player needs attention (sign-in, failure, not installed).
+struct PlayerStatusBanner: View {
+    @Environment(PlayerStore.self) private var store
+
+    var body: some View {
+        switch store.librespot.status {
+        case .waitingForLogin:
+            banner(
+                icon: "person.badge.key.fill",
+                text: "Para tocar neste Mac, autorize o player do TinyTune na página do Spotify que abriu no navegador.",
+                button: store.librespot.loginURL == nil ? nil : ("Abrir de novo", { store.librespot.openLoginPage() })
+            )
+        case .failed(let message):
+            banner(
+                icon: "exclamationmark.triangle.fill",
+                text: "Player: \(message)",
+                button: ("Entrar de novo", { store.reloginPlayer() })
+            )
+        case .notInstalled:
+            banner(
+                icon: "shippingbox.fill",
+                text: "Instale o player com `brew install librespot` e reinicie.",
+                button: ("Tentar de novo", { store.startPlayer() })
+            )
+        case .stopped, .starting, .running:
+            EmptyView()
+        }
+    }
+
+    private func banner(icon: String, text: String, button: (String, () -> Void)?) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: icon)
+                .foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(.init(text))
+                    .font(.caption)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let button {
+                    Button(button.0, action: button.1)
+                        .controlSize(.small)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 8).fill(.orange.opacity(0.12)))
     }
 }
 
