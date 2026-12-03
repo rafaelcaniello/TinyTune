@@ -105,7 +105,10 @@ final class LibrespotManager {
             "--system-cache", systemCacheDir.path,
             "--cache", audioCacheDir.path,
             "--cache-size-limit", "300M",
-            "--initial-volume", "60",
+            // Always full volume inside librespot: loudness follows the Mac's
+            // own output volume (see SystemVolume), like any other Mac app.
+            "--volume-ctrl", "fixed",
+            "--initial-volume", "100",
         ]
         if needsLogin {
             args.append("--enable-oauth")

@@ -18,9 +18,42 @@ struct NowPlayingView: View {
                             .lineLimit(1)
                     }
                     Spacer(minLength: 0)
+                    if let liked = store.isLiked {
+                        IconButton(
+                            systemName: liked ? "heart.fill" : "heart",
+                            help: liked ? "Remover das Músicas Curtidas" : "Curtir",
+                            size: 15,
+                            tint: liked ? .green : .secondary
+                        ) { store.toggleLike() }
+                    }
                 }
                 ProgressRow()
             }
+        } else if let last = store.lastPlayed {
+            Button(action: store.togglePlay) {
+                HStack(spacing: 12) {
+                    ZStack {
+                        Artwork(url: last.track.artworkURL(minSize: 120), size: 60)
+                        Circle().fill(.black.opacity(0.5)).frame(width: 30, height: 30)
+                        Image(systemName: "play.fill").foregroundStyle(.white)
+                    }
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Continuar de onde parou")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text(last.track.name)
+                            .font(.system(size: 14, weight: .semibold))
+                            .lineLimit(1)
+                        Text(last.track.subtitle)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
         } else {
             VStack(spacing: 8) {
                 Image(systemName: "waveform")
@@ -112,8 +145,10 @@ struct ControlsView: View {
                 ) { store.cycleRepeat() }
             }
 
-            if let volume = store.volume {
-                VolumeRow(volume: volume)
+            if let remote = store.remoteVolume {
+                RemoteVolumeRow(volume: remote)
+            } else if store.systemVolume.level != nil {
+                MacVolumeRow()
             }
 
             if let other = store.playback?.device, !store.isPlayingHere, store.macDevice != nil {
@@ -137,7 +172,36 @@ struct ControlsView: View {
     }
 }
 
-struct VolumeRow: View {
+/// Controls the Mac's output volume (same as the keyboard volume keys).
+struct MacVolumeRow: View {
+    @Environment(PlayerStore.self) private var store
+
+    var body: some View {
+        let volume = store.systemVolume
+        let level = Double(volume.level ?? 0)
+        HStack(spacing: 8) {
+            Button(action: volume.toggleMute) {
+                Image(systemName: volume.isMuted || level == 0 ? "speaker.slash.fill" : "speaker.fill")
+                    .frame(width: 14)
+            }
+            .buttonStyle(.plain)
+            .help(volume.isMuted ? "Ativar som" : "Silenciar")
+            Slider(
+                value: Binding(get: { volume.isMuted ? 0 : level }, set: { volume.set(Float($0)) }),
+                in: 0...1
+            )
+            .controlSize(.mini)
+            .tint(.secondary)
+            Image(systemName: "speaker.wave.3.fill")
+        }
+        .font(.caption2)
+        .foregroundStyle(.secondary)
+        .help("Volume do Mac")
+    }
+}
+
+/// Volume of another Spotify Connect device (sent through the Web API).
+struct RemoteVolumeRow: View {
     @Environment(PlayerStore.self) private var store
     let volume: Int
     @State private var dragValue: Double?

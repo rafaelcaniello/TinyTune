@@ -40,8 +40,15 @@ struct SearchView: View {
                                     title: recent.name,
                                     subtitle: recent.subtitle,
                                     artwork: recent.imageURL,
-                                    trailing: nil
-                                ) { store.play(recent: recent) }
+                                    trailing: nil,
+                                    showsChevron: recent.playlist != nil
+                                ) {
+                                    if let playlist = recent.playlist {
+                                        store.open(playlist: playlist)
+                                    } else {
+                                        store.play(recent: recent)
+                                    }
+                                }
                             }
                         }
                         SectionTitle("Suas playlists")
@@ -61,6 +68,7 @@ struct SearchView: View {
                                     artwork: track.artworkURL(minSize: 64),
                                     trailing: track.durationMs.map(formatTime)
                                 ) { store.play(track: track) }
+                                .contextMenu { QueueMenuItem(track: track) }
                             }
                         }
                         if !store.playlistResults.isEmpty {
@@ -149,16 +157,19 @@ private struct PlaylistRow: View {
             title: playlist.name,
             subtitle: playlist.owner?.displayName.map { "Playlist · \($0)" } ?? "Playlist",
             artwork: playlist.images?.best(minSize: 64),
-            trailing: nil
-        ) { store.play(playlist: playlist) }
+            trailing: nil,
+            showsChevron: true
+        ) { store.open(playlist: playlist) }
     }
 }
 
-private struct ResultRow: View {
+struct ResultRow: View {
     let title: String
     let subtitle: String
     let artwork: URL?
     let trailing: String?
+    var showsChevron = false
+    var highlighted = false
     let action: () -> Void
 
     @State private var hovering = false
@@ -179,6 +190,7 @@ private struct ResultRow: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title)
                         .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(highlighted ? Color.green : Color.primary)
                         .lineLimit(1)
                     Text(subtitle)
                         .font(.system(size: 11))
@@ -189,6 +201,11 @@ private struct ResultRow: View {
                 if let trailing {
                     Text(trailing)
                         .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                }
+                if showsChevron {
+                    Image(systemName: "chevron.right")
+                        .font(.caption2)
                         .foregroundStyle(.tertiary)
                 }
             }
@@ -202,7 +219,16 @@ private struct ResultRow: View {
     }
 }
 
-private struct SectionTitle: View {
+struct QueueMenuItem: View {
+    @Environment(PlayerStore.self) private var store
+    let track: Track
+
+    var body: some View {
+        Button("Adicionar à fila", systemImage: "text.badge.plus") { store.addToQueue(track) }
+    }
+}
+
+struct SectionTitle: View {
     let text: String
     init(_ text: String) { self.text = text }
 
@@ -216,7 +242,7 @@ private struct SectionTitle: View {
     }
 }
 
-private struct EmptyHint: View {
+struct EmptyHint: View {
     let text: String
     init(_ text: String) { self.text = text }
 

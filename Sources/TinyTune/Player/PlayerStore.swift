@@ -7,10 +7,21 @@ import Observation
 final class PlayerStore {
     static let shared = PlayerStore()
 
-    enum Route { case main, settings }
+    enum Route: Equatable {
+        case main, settings, queue
+        case playlist(Playlist)
+    }
+
+    /// Last track played on any device (from recently-played), used to resume.
+    struct LastPlayed {
+        let track: Track
+        let contextURI: String?
+    }
 
     let auth: SpotifyAuth
     let librespot: LibrespotManager
+    /// Mac output volume: what the slider controls while playing here.
+    let systemVolume: SystemVolume
     @ObservationIgnored let api: SpotifyAPI
 
     var route: Route = .main
@@ -19,6 +30,22 @@ final class PlayerStore {
     private(set) var devices: [Device] = []
     private(set) var myPlaylists: [Playlist] = []
     private(set) var recentContexts: [RecentContext] = []
+    private(set) var lastPlayed: LastPlayed?
+
+    /// Whether the current track is in "Músicas Curtidas" (nil = unknown).
+    private(set) var isLiked: Bool?
+
+    // Playlist detail
+    private(set) var playlistTracks: [Track] = []
+    private(set) var playlistLoading = false
+    private(set) var playlistError: String?
+
+    // Queue
+    private(set) var queue: [Track] = []
+    private(set) var queueLoading = false
+
+    /// Short confirmation shown in the footer ("Adicionada à fila").
+    private(set) var notice: String?
 
     var searchText = ""
     private(set) var trackResults: [Track] = []
@@ -32,12 +59,16 @@ final class PlayerStore {
     @ObservationIgnored private var tick = 0
     @ObservationIgnored private var isPopoverOpen = false
     @ObservationIgnored private var recentLoadedAt: Date?
+    @ObservationIgnored private var likeCheckedURI: String?
+    @ObservationIgnored private var noticeTask: Task<Void, Never>?
+    @ObservationIgnored private var nowPlaying: NowPlayingBridge?
 
     init() {
         let auth = SpotifyAuth()
         self.auth = auth
         self.api = SpotifyAPI(auth: auth)
         self.librespot = LibrespotManager()
+        self.systemVolume = SystemVolume()
     }
 
     // MARK: - Derived state
@@ -49,11 +80,16 @@ final class PlayerStore {
     var shuffleOn: Bool { playback?.shuffleState ?? false }
     var repeatMode: RepeatMode { RepeatMode(rawValue: playback?.repeatState ?? "off") ?? .off }
     var duration: Int { currentItem?.durationMs ?? 0 }
-    var volume: Int? { playback?.device?.volumePercent }
+    /// Volume of another Spotify device (phone, speaker) when playing there.
+    var remoteVolume: Int? {
+        guard !isPlayingHere, playback?.device?.supportsVolume != false else { return nil }
+        return playback?.device?.volumePercent
+    }
 
+    /// "Música · Artista" while playing; the menu bar scrolls it when long.
     var menuBarTitle: String? {
-        guard isPlaying, let name = currentItem?.name else { return nil }
-        return name.count > 24 ? String(name.prefix(23)) + "…" : name
+        guard isPlaying, let item = currentItem else { return nil }
+        return item.subtitle.isEmpty ? item.name : "\(item.name) · \(item.subtitle)"
     }
 
     /// Progress interpolated locally between polls.
@@ -66,6 +102,7 @@ final class PlayerStore {
     // MARK: - Session
 
     func bootstrap() {
+        nowPlaying = NowPlayingBridge(store: self)
         if auth.isLoggedIn { startSession() }
     }
 
@@ -92,6 +129,12 @@ final class PlayerStore {
         myPlaylists = []
         recentContexts = []
         recentLoadedAt = nil
+        lastPlayed = nil
+        isLiked = nil
+        likeCheckedURI = nil
+        queue = []
+        playlistTracks = []
+        nowPlaying?.update()
         trackResults = []
         playlistResults = []
         searchText = ""
@@ -145,6 +188,7 @@ final class PlayerStore {
     func popoverDidOpen() {
         isPopoverOpen = true
         guard auth.isLoggedIn else { return }
+        likeCheckedURI = nil // re-check the heart for the current track
         startPolling() // refresh right away
         Task {
             await loadRecent()
@@ -163,6 +207,8 @@ final class PlayerStore {
             let state: PlaybackState? = try await api.get("me/player", query: ["additional_types": "track,episode"])
             playback = state
             playbackFetchedAt = Date()
+            nowPlaying?.update()
+            if isPopoverOpen { await checkLikedIfNeeded() }
 
             // Devices change rarely; poll them less often once ours is known.
             if macDevice == nil || tick % 5 == 0 {
@@ -188,8 +234,14 @@ final class PlayerStore {
     // MARK: - Playback commands
 
     func togglePlay() {
+        // Nothing loaded anywhere (e.g. first open): continue the last thing played.
+        guard playback?.item != nil else {
+            perform { try await self.resumeLastPlayed() }
+            return
+        }
         let wasPlaying = isPlaying
         playback?.isPlaying.toggle()
+        nowPlaying?.update()
         perform {
             if wasPlaying {
                 try await self.api.send("PUT", "me/player/pause")
@@ -197,6 +249,30 @@ final class PlayerStore {
                 try await self.startPlayback(body: nil)
             }
         }
+    }
+
+    /// 1) Ask Spotify to move the last session to this Mac (keeps track, position
+    ///    and queue when Spotify still has it). 2) Otherwise start the last played
+    ///    track inside its playlist/album, from recently-played.
+    private func resumeLastPlayed() async throws {
+        guard let id = macDevice?.id else {
+            throw SpotifyAPIError(status: 0, message: "O player do TinyTune ainda não está pronto.", reason: nil)
+        }
+        _ = try? await api.send("PUT", "me/player", json: ["device_ids": [id], "play": true])
+        try? await Task.sleep(for: .milliseconds(900))
+        await refresh()
+        if isPlaying, playback?.item != nil { return }
+
+        if lastPlayed == nil { await loadRecent(force: true) }
+        guard let last = lastPlayed else {
+            throw SpotifyAPIError(status: 0, message: "Nada para continuar. Escolha uma música ou playlist.", reason: nil)
+        }
+        let body: [String: Any] = if let context = last.contextURI {
+            ["context_uri": context, "offset": ["uri": last.track.uri]]
+        } else {
+            ["uris": [last.track.uri]]
+        }
+        try await api.send("PUT", "me/player/play", query: ["device_id": id], json: body)
     }
 
     func next() { perform { try await self.api.send("POST", "me/player/next") } }
@@ -224,6 +300,7 @@ final class PlayerStore {
     func seek(to ms: Int) {
         playback?.progressMs = ms
         playbackFetchedAt = Date()
+        nowPlaying?.update()
         perform { try await self.api.send("PUT", "me/player/seek", query: ["position_ms": String(ms)]) }
     }
 
@@ -315,6 +392,9 @@ final class PlayerStore {
         recentLoadedAt = Date()
         do {
             let page: Paging<PlayHistoryItem>? = try await api.get("me/player/recently-played", query: ["limit": "50"])
+            if let first = page?.items.first {
+                lastPlayed = LastPlayed(track: first.track, contextURI: first.context?.uri)
+            }
             var seen = Set<String>()
             var latest: [(PlayHistoryContext, Track)] = []
             for item in page?.items ?? [] {
@@ -341,23 +421,25 @@ final class PlayerStore {
             ) {
                 let owner = playlist.owner?.displayName.map { " · \($0)" } ?? ""
                 return RecentContext(uri: playlist.uri, name: playlist.name, subtitle: "Playlist\(owner)",
-                                     imageURL: playlist.images?.best(minSize: 64))
+                                     imageURL: playlist.images?.best(minSize: 64), playlist: playlist)
             }
             // Spotify-made playlists (mixes, Discover Weekly…) can't be read by
             // third-party apps, but they can still be played.
             return RecentContext(uri: context.uri, name: "Playlist do Spotify",
-                                 subtitle: "Última: \(lastTrack.name)", imageURL: lastTrack.artworkURL(minSize: 64))
+                                 subtitle: "Última: \(lastTrack.name)", imageURL: lastTrack.artworkURL(minSize: 64),
+                                 playlist: nil)
         case "album":
             guard let album: AlbumDetail = try? await api.get("albums/\(id)") else { return nil }
             let artists = album.artists?.map(\.name).joined(separator: ", ") ?? ""
             return RecentContext(uri: album.uri, name: album.name, subtitle: "Álbum · \(artists)",
-                                 imageURL: album.images?.best(minSize: 64))
+                                 imageURL: album.images?.best(minSize: 64), playlist: nil)
         case "artist":
             guard let artist: ArtistDetail = try? await api.get("artists/\(id)") else { return nil }
             return RecentContext(uri: artist.uri, name: artist.name, subtitle: "Artista",
-                                 imageURL: artist.images?.best(minSize: 64))
+                                 imageURL: artist.images?.best(minSize: 64), playlist: nil)
         case "collection":
-            return RecentContext(uri: context.uri, name: "Músicas Curtidas", subtitle: "Playlist", imageURL: nil)
+            return RecentContext(uri: context.uri, name: "Músicas Curtidas", subtitle: "Playlist",
+                                 imageURL: nil, playlist: nil)
         default:
             return nil
         }
@@ -365,6 +447,109 @@ final class PlayerStore {
 
     func play(recent: RecentContext) {
         perform { try await self.startPlayback(body: ["context_uri": recent.uri]) }
+    }
+
+    // MARK: - Playlist detail
+
+    func open(playlist: Playlist) {
+        route = .playlist(playlist)
+        playlistTracks = []
+        playlistError = nil
+        playlistLoading = true
+        Task {
+            defer { playlistLoading = false }
+            do {
+                // Feb 2026 API: /playlists/{id}/items with the track under "item".
+                let page: Paging<PlaylistEntry>? = try await api.get(
+                    "playlists/\(playlist.id)/items", query: ["limit": "100", "additional_types": "track,episode"]
+                )
+                guard route == .playlist(playlist) else { return }
+                playlistTracks = page?.items.compactMap(\.item) ?? []
+            } catch let error as SpotifyAPIError where error.status == 403 || error.status == 404 {
+                playlistError = "O Spotify só libera as músicas de playlists suas ou colaborativas para apps de terceiros. Você ainda pode tocá-la inteira."
+            } catch {
+                if !Self.isCancellation(error) { playlistError = error.localizedDescription }
+            }
+        }
+    }
+
+    /// Plays `index` inside the playlist (by position, which also works for local files).
+    func play(playlist: Playlist, at index: Int?, shuffle: Bool = false) {
+        perform {
+            if shuffle {
+                _ = try? await self.api.send("PUT", "me/player/shuffle", query: ["state": "true"])
+            }
+            var body: [String: Any] = ["context_uri": playlist.uri]
+            if let index { body["offset"] = ["position": index] }
+            try await self.startPlayback(body: body)
+        }
+    }
+
+    // MARK: - Like
+
+    private func checkLikedIfNeeded() async {
+        guard let uri = currentItem?.uri else {
+            isLiked = nil
+            return
+        }
+        guard uri != likeCheckedURI else { return }
+        likeCheckedURI = uri
+        isLiked = nil
+        let result: [Bool]? = try? await api.get("me/library/contains", query: ["uris": uri])
+        if uri == currentItem?.uri { isLiked = result?.first }
+    }
+
+    func toggleLike() {
+        guard let uri = currentItem?.uri, let liked = isLiked else { return }
+        isLiked = !liked
+        Task {
+            do {
+                try await api.send(liked ? "DELETE" : "PUT", "me/library", query: ["uris": uri])
+                showNotice(liked ? "Removida das Músicas Curtidas" : "Adicionada às Músicas Curtidas")
+            } catch {
+                if uri == currentItem?.uri { isLiked = liked }
+                if !Self.isCancellation(error) { errorMessage = error.localizedDescription }
+            }
+        }
+    }
+
+    // MARK: - Queue
+
+    func openQueue() {
+        route = .queue
+        Task { await loadQueue() }
+    }
+
+    func loadQueue() async {
+        queueLoading = true
+        defer { queueLoading = false }
+        do {
+            let response: QueueResponse? = try await api.get("me/player/queue")
+            queue = response?.queue ?? []
+        } catch {
+            if !Self.isCancellation(error) { errorMessage = error.localizedDescription }
+        }
+    }
+
+    func addToQueue(_ track: Track) {
+        Task {
+            do {
+                try await api.send("POST", "me/player/queue", query: ["uri": track.uri])
+                showNotice("Adicionada à fila: \(track.name)")
+                if route == .queue { await loadQueue() }
+            } catch {
+                if !Self.isCancellation(error) { errorMessage = error.localizedDescription }
+            }
+        }
+    }
+
+    private func showNotice(_ text: String) {
+        notice = text
+        noticeTask?.cancel()
+        noticeTask = Task {
+            try? await Task.sleep(for: .seconds(2.5))
+            if !Task.isCancelled { notice = nil }
+        }
     }
 
     func search() async {

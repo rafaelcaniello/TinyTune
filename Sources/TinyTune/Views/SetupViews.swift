@@ -123,6 +123,8 @@ struct SettingsView: View {
                 .padding(4)
             }
 
+            Spacer(minLength: 0)
+
             HStack {
                 Spacer()
                 Button("Sair do TinyTune") { NSApp.terminate(nil) }

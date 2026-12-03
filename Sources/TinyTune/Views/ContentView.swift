@@ -2,15 +2,26 @@ import SwiftUI
 
 struct ContentView: View {
     @Environment(PlayerStore.self) private var store
+    /// Height of the main screen; the other screens use the same height so the
+    /// popover doesn't change size when navigating.
+    @State private var mainHeight: CGFloat = 560
 
     var body: some View {
         Group {
             if !store.auth.isLoggedIn {
                 OnboardingView()
-            } else if store.route == .settings {
-                SettingsView()
             } else {
-                MainView()
+                switch store.route {
+                case .main:
+                    MainView()
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { mainHeight = $0 }
+                case .settings:
+                    SettingsView().frame(height: mainHeight, alignment: .top)
+                case .queue:
+                    QueueView().frame(height: mainHeight, alignment: .top)
+                case .playlist(let playlist):
+                    PlaylistDetailView(playlist: playlist).frame(height: mainHeight, alignment: .top)
+                }
             }
         }
         .frame(width: 340)
@@ -126,6 +137,12 @@ struct FooterView: View {
 
     var body: some View {
         HStack(spacing: 14) {
+            if let notice = store.notice, store.errorMessage == nil {
+                Label(notice, systemImage: "checkmark.circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.green)
+                    .lineLimit(1)
+            }
             if let error = store.errorMessage {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption)
@@ -134,6 +151,9 @@ struct FooterView: View {
                     .onTapGesture { store.errorMessage = nil }
             }
             Spacer()
+            IconButton(systemName: "list.bullet", help: "Fila") {
+                store.openQueue()
+            }
             IconButton(systemName: "gearshape", help: "Ajustes") {
                 store.route = .settings
             }

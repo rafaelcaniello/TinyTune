@@ -29,6 +29,7 @@ cp .build/release/TinyTune "$APP/Contents/MacOS/TinyTune"
 cp -L "$LIBRESPOT" "$APP/Contents/MacOS/librespot"
 chmod 755 "$APP/Contents/MacOS/librespot"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
+cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 
 # Assinatura ad-hoc (uso local). O librespot é assinado antes do app.
 codesign --force --sign - "$APP/Contents/MacOS/librespot" >/dev/null

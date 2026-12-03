@@ -148,4 +148,24 @@ struct RecentContext: Hashable {
     let name: String
     let subtitle: String
     let imageURL: URL?
+    /// Set when the playlist could be read, so it can be opened.
+    let playlist: Playlist?
+}
+
+/// Entry of GET /playlists/{id}/items. Since Feb 2026 the track is under
+/// "item" ("track" became a boolean); fall back to an object "track" just in case.
+struct PlaylistEntry: Decodable {
+    let item: Track?
+
+    private enum CodingKeys: String, CodingKey { case item, track }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        item = (try? container.decodeIfPresent(Track.self, forKey: .item))
+            ?? (try? container.decodeIfPresent(Track.self, forKey: .track))
+    }
+}
+
+struct QueueResponse: Decodable {
+    let queue: [Track]
 }

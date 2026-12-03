@@ -15,6 +15,7 @@ struct TinyTuneApp: App {
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var statusItem: NSStatusItem!
+    private let statusContent = StatusBarContentView()
     private let popover = NSPopover()
     private var signalSources: [DispatchSourceSignal] = []
 
@@ -27,12 +28,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         installSignalHandlers()
 
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        statusItem = NSStatusBar.system.statusItem(withLength: statusContent.preferredWidth)
         if let button = statusItem.button {
-            button.image = NSImage(systemSymbolName: "music.note", accessibilityDescription: "TinyTune")
-            button.imagePosition = .imageLeading
+            button.setAccessibilityTitle("TinyTune")
             button.action = #selector(togglePopover)
             button.target = self
+            statusContent.frame = button.bounds
+            statusContent.autoresizingMask = [.width, .height]
+            button.addSubview(statusContent)
         }
 
         popover.behavior = .transient
@@ -82,7 +85,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     // MARK: - Menu bar title
 
-    /// Re-renders the status item title whenever `menuBarTitle` changes.
+    /// Updates the status item (fixed-width title, marquee when long) whenever
+    /// `menuBarTitle` changes.
     @MainActor
     private func observeMenuBarTitle() {
         let store = PlayerStore.shared
@@ -91,7 +95,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         } onChange: { [weak self] in
             Task { @MainActor in self?.observeMenuBarTitle() }
         }
-        statusItem.button?.title = title.map { " \($0)" } ?? ""
+        statusContent.title = title
+        statusItem.length = statusContent.preferredWidth
     }
 
     // MARK: - Signals
