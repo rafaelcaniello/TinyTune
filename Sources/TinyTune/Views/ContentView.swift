@@ -1,0 +1,160 @@
+import SwiftUI
+
+struct ContentView: View {
+    @Environment(PlayerStore.self) private var store
+
+    var body: some View {
+        Group {
+            if !store.auth.isLoggedIn {
+                OnboardingView()
+            } else if store.route == .settings {
+                SettingsView()
+            } else {
+                MainView()
+            }
+        }
+        .frame(width: 340)
+    }
+}
+
+struct MainView: View {
+    @Environment(PlayerStore.self) private var store
+
+    var body: some View {
+        VStack(spacing: 14) {
+            HeaderView()
+            NowPlayingView()
+            ControlsView()
+            Divider()
+            SearchView()
+            FooterView()
+        }
+        .padding(14)
+    }
+}
+
+struct HeaderView: View {
+    @Environment(PlayerStore.self) private var store
+
+    var body: some View {
+        HStack(spacing: 10) {
+            AppIcon(size: 30)
+            Text("TinyTune")
+                .font(.headline)
+            Spacer()
+            DeviceBadge()
+        }
+    }
+}
+
+struct DeviceBadge: View {
+    @Environment(PlayerStore.self) private var store
+
+    var body: some View {
+        let (color, text): (Color, String) = {
+            if store.isPlayingHere { return (.green, "Neste Mac") }
+            if let other = store.playback?.device?.name { return (.orange, other) }
+            switch store.librespot.status {
+            case .running: return (.green, "Pronto")
+            case .starting, .waitingForLogin: return (.yellow, "Iniciando")
+            case .notInstalled, .failed: return (.red, "Player offline")
+            case .stopped: return (.gray, "Parado")
+            }
+        }()
+        HStack(spacing: 5) {
+            Circle().fill(color).frame(width: 7, height: 7)
+            Text(text)
+                .lineLimit(1)
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+    }
+}
+
+struct FooterView: View {
+    @Environment(PlayerStore.self) private var store
+
+    var body: some View {
+        HStack(spacing: 14) {
+            if let error = store.errorMessage {
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .lineLimit(2)
+                    .onTapGesture { store.errorMessage = nil }
+            }
+            Spacer()
+            IconButton(systemName: "gearshape", help: "Ajustes") {
+                store.route = .settings
+            }
+            IconButton(systemName: "power", help: "Sair do TinyTune") {
+                NSApp.terminate(nil)
+            }
+        }
+    }
+}
+
+// MARK: - Shared components
+
+struct AppIcon: View {
+    let size: CGFloat
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+            .fill(LinearGradient(colors: [.green.opacity(0.85), .teal], startPoint: .topLeading, endPoint: .bottomTrailing))
+            .frame(width: size, height: size)
+            .overlay {
+                Image(systemName: "music.note")
+                    .font(.system(size: size * 0.5, weight: .semibold))
+                    .foregroundStyle(.white)
+            }
+    }
+}
+
+struct IconButton: View {
+    let systemName: String
+    var help: String = ""
+    var size: CGFloat = 14
+    var tint: Color = .secondary
+    let action: () -> Void
+
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: size, weight: .medium))
+                .foregroundStyle(tint)
+                .frame(width: size + 14, height: size + 14)
+                .background(Circle().fill(.primary.opacity(hovering ? 0.08 : 0)))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .onHover { hovering = $0 }
+    }
+}
+
+struct Artwork: View {
+    let url: URL?
+    let size: CGFloat
+
+    var body: some View {
+        AsyncImage(url: url) { image in
+            image.resizable().aspectRatio(contentMode: .fill)
+        } placeholder: {
+            ZStack {
+                Color.primary.opacity(0.08)
+                Image(systemName: "music.note")
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: size * 0.12, style: .continuous))
+    }
+}
+
+func formatTime(_ ms: Int) -> String {
+    let seconds = max(ms, 0) / 1000
+    return String(format: "%d:%02d", seconds / 60, seconds % 60)
+}
