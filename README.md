@@ -55,7 +55,7 @@ São dois logins, ambos feitos uma única vez:
 
 As credenciais do player ficam em `~/Library/Application Support/TinyTune/librespot`, com permissão `700`, e são reaproveitadas nas próximas aberturas. Se o player der erro, use **Entrar de novo** no aviso do popover ou em **Ajustes**.
 
-Consumo medido: cerca de 27 MB de RAM para o librespot conectado e ocioso (ainda não medido tocando).
+Consumo medido: tocando música, cerca de 27 MB de RAM para o librespot e 118 MB para o app (RSS, inclui frameworks do sistema compartilhados).
 
 ## Segurança e privacidade
 
