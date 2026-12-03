@@ -21,6 +21,10 @@ struct ContentView: View {
                     QueueView().frame(height: mainHeight, alignment: .top)
                 case .playlist(let playlist):
                     PlaylistDetailView(playlist: playlist).frame(height: mainHeight, alignment: .top)
+                case .album(let album):
+                    AlbumDetailView(album: album).frame(height: mainHeight, alignment: .top)
+                case .artist(let artist):
+                    ArtistDetailView(artist: artist).frame(height: mainHeight, alignment: .top)
                 }
             }
         }
@@ -151,11 +155,20 @@ struct FooterView: View {
                     .onTapGesture { store.errorMessage = nil }
             }
             Spacer()
-            IconButton(systemName: "list.bullet", help: "Fila") {
-                store.openQueue()
+            // Toggle buttons: pressing again goes back to the main screen.
+            IconButton(
+                systemName: "list.bullet",
+                help: store.route == .queue ? "Voltar" : "Fila",
+                tint: store.route == .queue ? .green : .secondary
+            ) {
+                if store.route == .queue { store.route = .main } else { store.openQueue() }
             }
-            IconButton(systemName: "gearshape", help: "Ajustes") {
-                store.route = .settings
+            IconButton(
+                systemName: "gearshape",
+                help: store.route == .settings ? "Voltar" : "Ajustes",
+                tint: store.route == .settings ? .green : .secondary
+            ) {
+                store.route = store.route == .settings ? .main : .settings
             }
             IconButton(systemName: "power", help: "Sair do TinyTune") {
                 NSApp.terminate(nil)

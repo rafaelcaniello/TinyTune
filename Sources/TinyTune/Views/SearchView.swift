@@ -1,7 +1,22 @@
 import SwiftUI
 
+enum SearchFilter: String, CaseIterable {
+    case all = "Tudo"
+    case tracks = "Músicas"
+    case artists = "Artistas"
+    case albums = "Álbuns"
+    case playlists = "Playlists"
+}
+
 struct SearchView: View {
     @Environment(PlayerStore.self) private var store
+    @State private var filter: SearchFilter = .all
+
+    /// In "Tudo" each type shows only its first results; a filter shows all of that type.
+    private func limit(_ type: SearchFilter, all: Int) -> Int? {
+        if filter == type { return nil }
+        return filter == .all ? all : 0
+    }
 
     var body: some View {
         @Bindable var store = store
@@ -10,7 +25,7 @@ struct SearchView: View {
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(.secondary)
-                TextField("Buscar músicas e playlists", text: $store.searchText)
+                TextField("Buscar músicas, artistas, álbuns e playlists", text: $store.searchText)
                     .textFieldStyle(.plain)
                 if store.isSearching {
                     ProgressView().controlSize(.small)
@@ -27,6 +42,10 @@ struct SearchView: View {
             .padding(.vertical, 7)
             .background(RoundedRectangle(cornerRadius: 8).fill(.primary.opacity(0.07)))
 
+            if !store.searchText.trimmingCharacters(in: .whitespaces).isEmpty {
+                FilterChips(selection: $filter)
+            }
+
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
                     if store.searchText.trimmingCharacters(in: .whitespaces).isEmpty {
@@ -40,15 +59,9 @@ struct SearchView: View {
                                     title: recent.name,
                                     subtitle: recent.subtitle,
                                     artwork: recent.imageURL,
-                                    trailing: nil,
-                                    showsChevron: recent.playlist != nil
-                                ) {
-                                    if let playlist = recent.playlist {
-                                        store.open(playlist: playlist)
-                                    } else {
-                                        store.play(recent: recent)
-                                    }
-                                }
+                                    round: recent.artist != nil,
+                                    showsChevron: recent.canOpen
+                                ) { store.open(recent: recent) }
                             }
                         }
                         SectionTitle("Suas playlists")
@@ -59,36 +72,78 @@ struct SearchView: View {
                             PlaylistRow(playlist: playlist)
                         }
                     } else {
-                        if !store.trackResults.isEmpty {
+                        let tracks = store.trackResults.prefix(limit(.tracks, all: 4) ?? .max)
+                        let artists = store.artistResults.prefix(limit(.artists, all: 3) ?? .max)
+                        let albums = store.albumResults.prefix(limit(.albums, all: 3) ?? .max)
+                        let playlists = store.playlistResults.prefix(limit(.playlists, all: 3) ?? .max)
+
+                        if !tracks.isEmpty {
                             SectionTitle("Músicas")
-                            ForEach(store.trackResults, id: \.uri) { track in
-                                ResultRow(
-                                    title: track.name,
-                                    subtitle: track.subtitle,
-                                    artwork: track.artworkURL(minSize: 64),
-                                    trailing: track.durationMs.map(formatTime)
-                                ) { store.play(track: track) }
-                                .contextMenu { QueueMenuItem(track: track) }
+                            ForEach(Array(tracks), id: \.uri) { track in
+                                TrackRow(track: track) { store.play(track: track) }
                             }
                         }
-                        if !store.playlistResults.isEmpty {
+                        if !artists.isEmpty {
+                            SectionTitle("Artistas")
+                            ForEach(Array(artists), id: \.id) { artist in
+                                ResultRow(
+                                    title: artist.name,
+                                    subtitle: "Artista",
+                                    artwork: artist.images?.best(minSize: 64),
+                                    round: true,
+                                    showsChevron: true
+                                ) { store.open(artist: artist) }
+                            }
+                        }
+                        if !albums.isEmpty {
+                            SectionTitle("Álbuns")
+                            ForEach(Array(albums), id: \.id) { album in
+                                AlbumRow(album: album)
+                            }
+                        }
+                        if !playlists.isEmpty {
                             SectionTitle("Playlists")
-                            ForEach(store.playlistResults, id: \.id) { playlist in
+                            ForEach(Array(playlists), id: \.id) { playlist in
                                 PlaylistRow(playlist: playlist)
                             }
                         }
-                        if !store.isSearching, store.trackResults.isEmpty, store.playlistResults.isEmpty {
+                        if !store.isSearching, tracks.isEmpty, artists.isEmpty, albums.isEmpty, playlists.isEmpty {
                             EmptyHint("Nada encontrado.")
                         }
                     }
                 }
             }
-            .frame(height: 250)
+            // Keep the popover height stable when the filter chips appear.
+            .frame(height: store.searchText.trimmingCharacters(in: .whitespaces).isEmpty ? 250 : 218)
         }
         .task(id: store.searchText) {
             try? await Task.sleep(for: .milliseconds(350))
             guard !Task.isCancelled else { return }
             await store.search()
+        }
+    }
+}
+
+private struct FilterChips: View {
+    @Binding var selection: SearchFilter
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(SearchFilter.allCases, id: \.self) { filter in
+                let selected = filter == selection
+                Button {
+                    selection = filter
+                } label: {
+                    Text(filter.rawValue)
+                        .font(.system(size: 11, weight: selected ? .semibold : .regular))
+                        .foregroundStyle(selected ? Color.black : Color.primary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(selected ? Color.green : Color.primary.opacity(0.08)))
+                }
+                .buttonStyle(.plain)
+            }
+            Spacer(minLength: 0)
         }
     }
 }
@@ -157,74 +212,164 @@ private struct PlaylistRow: View {
             title: playlist.name,
             subtitle: playlist.owner?.displayName.map { "Playlist · \($0)" } ?? "Playlist",
             artwork: playlist.images?.best(minSize: 64),
-            trailing: nil,
             showsChevron: true
         ) { store.open(playlist: playlist) }
     }
 }
 
-struct ResultRow: View {
+struct AlbumRow: View {
+    @Environment(PlayerStore.self) private var store
+    let album: AlbumSummary
+
+    var body: some View {
+        ResultRow(
+            title: album.name,
+            subtitle: album.subtitle,
+            artwork: album.images?.best(minSize: 64),
+            showsChevron: true
+        ) { store.open(album: album) }
+    }
+}
+
+/// A track row: tap plays; on hover shows ♡ (like) and + (add to queue);
+/// right-click offers the same actions.
+struct TrackRow: View {
+    @Environment(PlayerStore.self) private var store
+    let track: Track
+    var artwork: URL?
+    var leading: String?
+    let action: () -> Void
+
+    init(track: Track, artwork: URL? = nil, leading: String? = nil, action: @escaping () -> Void) {
+        self.track = track
+        self.artwork = artwork
+        self.leading = leading
+        self.action = action
+    }
+
+    var body: some View {
+        ResultRow(
+            title: track.name,
+            subtitle: track.subtitle,
+            artwork: artwork ?? track.artworkURL(minSize: 64),
+            trailing: track.durationMs.map(formatTime),
+            highlighted: track.uri == store.currentItem?.uri,
+            hoverActions: { TrackActions(track: track) },
+            action: action
+        )
+        .contextMenu { TrackMenu(track: track) }
+    }
+}
+
+private struct TrackActions: View {
+    @Environment(PlayerStore.self) private var store
+    let track: Track
+
+    var body: some View {
+        HStack(spacing: 2) {
+            if let liked = store.likes[track.uri] {
+                IconButton(
+                    systemName: liked ? "heart.fill" : "heart",
+                    help: liked ? "Remover das Músicas Curtidas" : "Curtir",
+                    size: 12,
+                    tint: liked ? .green : .secondary
+                ) { store.toggleLike(track) }
+            }
+            IconButton(systemName: "text.badge.plus", help: "Adicionar à fila", size: 12) {
+                store.addToQueue(track)
+            }
+        }
+    }
+}
+
+struct ResultRow<HoverActions: View>: View {
     let title: String
     let subtitle: String
     let artwork: URL?
-    let trailing: String?
+    var trailing: String?
+    var round = false
     var showsChevron = false
     var highlighted = false
+    @ViewBuilder var hoverActions: () -> HoverActions
     let action: () -> Void
 
     @State private var hovering = false
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 10) {
-                ZStack {
-                    Artwork(url: artwork, size: 36)
-                    if hovering {
-                        RoundedRectangle(cornerRadius: 4).fill(.black.opacity(0.45))
-                            .frame(width: 36, height: 36)
-                        Image(systemName: "play.fill")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.white)
-                    }
-                }
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title)
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(highlighted ? Color.green : Color.primary)
-                        .lineLimit(1)
-                    Text(subtitle)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 0)
-                if let trailing {
-                    Text(trailing)
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.tertiary)
-                }
-                if showsChevron {
-                    Image(systemName: "chevron.right")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
+        HStack(spacing: 10) {
+            ZStack {
+                Artwork(url: artwork, size: 36)
+                    .clipShape(round ? AnyShape(Circle()) : AnyShape(Rectangle()))
+                if hovering {
+                    (round ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: 4)))
+                        .fill(.black.opacity(0.45))
+                        .frame(width: 36, height: 36)
+                    Image(systemName: showsChevron ? "arrow.up.right" : "play.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.white)
                 }
             }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 4)
-            .background(RoundedRectangle(cornerRadius: 6).fill(.primary.opacity(hovering ? 0.07 : 0)))
-            .contentShape(Rectangle())
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(highlighted ? Color.green : Color.primary)
+                    .lineLimit(1)
+                Text(subtitle)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            if hovering, HoverActions.self != EmptyView.self {
+                hoverActions()
+            } else if let trailing {
+                Text(trailing)
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.tertiary)
+            }
+            if showsChevron {
+                Image(systemName: "chevron.right")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
+        .frame(minHeight: 44)
+        .background(RoundedRectangle(cornerRadius: 6).fill(.primary.opacity(hovering ? 0.07 : 0)))
+        .contentShape(Rectangle())
+        .onTapGesture(perform: action)
         .onHover { hovering = $0 }
     }
 }
 
-struct QueueMenuItem: View {
+extension ResultRow where HoverActions == EmptyView {
+    init(
+        title: String, subtitle: String, artwork: URL?, trailing: String? = nil,
+        round: Bool = false, showsChevron: Bool = false, highlighted: Bool = false,
+        action: @escaping () -> Void
+    ) {
+        self.init(
+            title: title, subtitle: subtitle, artwork: artwork, trailing: trailing,
+            round: round, showsChevron: showsChevron, highlighted: highlighted,
+            hoverActions: { EmptyView() }, action: action
+        )
+    }
+}
+
+/// Right-click menu for a track.
+struct TrackMenu: View {
     @Environment(PlayerStore.self) private var store
     let track: Track
 
     var body: some View {
+        Button("Tocar", systemImage: "play.fill") { store.play(track: track) }
         Button("Adicionar à fila", systemImage: "text.badge.plus") { store.addToQueue(track) }
+        if let liked = store.likes[track.uri] {
+            Button(liked ? "Remover das Músicas Curtidas" : "Curtir", systemImage: liked ? "heart.slash" : "heart") {
+                store.toggleLike(track)
+            }
+        }
     }
 }
 

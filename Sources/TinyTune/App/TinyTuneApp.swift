@@ -16,7 +16,9 @@ struct TinyTuneApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var statusItem: NSStatusItem!
     private let statusContent = StatusBarContentView()
-    private let popover = NSPopover()
+    /// Created on open and released on close, so its window (and backing
+    /// surfaces) don't stay in memory while hidden.
+    private var popover: NSPopover?
     private var signalSources: [DispatchSourceSignal] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -38,10 +40,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             button.addSubview(statusContent)
         }
 
-        popover.behavior = .transient
-        popover.animates = true
-        popover.delegate = self
-
         MainActor.assumeIsolated {
             observeMenuBarTitle()
             PlayerStore.shared.bootstrap()
@@ -57,12 +55,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     // MARK: - Popover
 
     @objc private func togglePopover() {
-        if popover.isShown {
+        if let popover, popover.isShown {
             popover.performClose(nil)
             return
         }
         guard let button = statusItem.button else { return }
 
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.animates = true
+        popover.delegate = self
         MainActor.assumeIsolated {
             let store = PlayerStore.shared
             let host = NSHostingController(rootView: ContentView().environment(store))
@@ -70,14 +72,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             popover.contentViewController = host
             store.popoverDidOpen()
         }
+        self.popover = popover
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         NSApp.activate(ignoringOtherApps: true)
         popover.contentViewController?.view.window?.makeKey()
     }
 
     func popoverDidClose(_ notification: Notification) {
-        // Drop the whole SwiftUI hierarchy (views, images) while closed.
-        popover.contentViewController = nil
+        // Drop the SwiftUI hierarchy and the popover window while closed.
+        popover?.contentViewController = nil
+        popover?.delegate = nil
+        popover = nil
         MainActor.assumeIsolated {
             PlayerStore.shared.popoverDidClose()
         }

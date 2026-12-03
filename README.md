@@ -51,6 +51,15 @@ Requer **Spotify Premium**, porque os comandos de reprodução da Web API e o li
 
 Durante o desenvolvimento também dá para rodar com `swift run` ou abrir o `Package.swift` no Xcode.
 
+## Assinatura estável (opcional, recomendado)
+
+Sem um certificado, cada build tem uma assinatura ad-hoc diferente, e o macOS pede de novo o acesso ao Keychain. O `build-app.sh` usa automaticamente, nesta ordem, `CODESIGN_IDENTITY`, um certificado chamado `TinyTune Dev` ou o seu certificado **Apple Development** (o do Xcode), se existir. Se você não tiver nenhum, crie um certificado local:
+
+1. Abra **Acesso às Chaves** (Keychain Access) → menu **Acesso às Chaves → Assistente de Certificado → Criar um Certificado…**
+2. **Nome:** `TinyTune Dev` · **Tipo de identidade:** Raiz Autoassinada · **Tipo de certificado:** Assinatura de Código → **Criar**.
+
+O `build-app.sh` passa a usar esse certificado automaticamente. Para usar outro nome, defina `CODESIGN_IDENTITY`. Na primeira build assinada, clique em **Sempre permitir** no Keychain. Depois disso o macOS não pergunta mais.
+
 ## Login do player
 
 São dois logins, ambos feitos uma única vez:

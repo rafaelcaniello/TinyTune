@@ -33,6 +33,18 @@ final class LibrespotManager {
     }
 
     static let deviceName = "TinyTune"
+
+    /// A player event forwarded by Resources/tinytune-event (librespot --onevent).
+    struct Event {
+        let name: String
+        let trackID: String?
+        let positionMs: Int?
+        /// 0...65535
+        let volume: Int?
+    }
+
+    /// Called on the main actor for every player event.
+    @ObservationIgnored var onEvent: ((Event) -> Void)?
     /// Bundled copy first (TinyTune.app/Contents/MacOS/librespot), then Homebrew.
     static var candidatePaths: [String] {
         let bundled = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/librespot").path
@@ -77,6 +89,22 @@ final class LibrespotManager {
     }
 
     @ObservationIgnored private var logHandle: FileHandle?
+    @ObservationIgnored private var eventSource: DispatchSourceFileSystemObject?
+    @ObservationIgnored private var eventReadOffset: UInt64 = 0
+    @ObservationIgnored private var eventBuffer = ""
+
+    private var eventFile: URL { supportDir.appendingPathComponent("events.tsv") }
+
+    /// Bundled helper (absent with `swift run`; the app then relies on polling only).
+    private var eventScript: String? {
+        guard let path = Bundle.main.path(forResource: "tinytune-event", ofType: nil),
+              !path.contains(" ") // librespot splits --onevent on whitespace
+        else { return nil }
+        return path
+    }
+
+    /// True when player events reach the app, so polling can be relaxed.
+    var deliversEvents: Bool { eventSource != nil && isRunning }
 
     private var audioCacheDir: URL {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
@@ -113,6 +141,10 @@ final class LibrespotManager {
         if needsLogin {
             args.append("--enable-oauth")
         }
+        let script = eventScript
+        if let script {
+            args += ["--onevent", script]
+        }
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: binary)
@@ -120,6 +152,10 @@ final class LibrespotManager {
         // Extra detail for Spotify Connect commands (what the phone sends) in the log file.
         var env = ProcessInfo.processInfo.environment
         env["RUST_LOG"] = "info,librespot_connect=debug"
+        if script != nil {
+            env["TINYTUNE_EVENT_FILE"] = eventFile.path
+            startWatchingEvents()
+        }
         process.environment = env
 
         let pipe = Pipe()
@@ -197,6 +233,46 @@ final class LibrespotManager {
         try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: systemCacheDir.path)
     }
 
+    private func startWatchingEvents() {
+        eventSource?.cancel()
+        FileManager.default.createFile(atPath: eventFile.path, contents: nil) // truncate
+        eventReadOffset = 0
+        eventBuffer = ""
+
+        let fd = open(eventFile.path, O_EVTONLY)
+        guard fd >= 0 else { return }
+        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .extend], queue: .main)
+        source.setEventHandler { [weak self] in
+            MainActor.assumeIsolated { self?.readEvents() }
+        }
+        source.setCancelHandler { close(fd) }
+        source.resume()
+        eventSource = source
+    }
+
+    private func readEvents() {
+        guard let handle = try? FileHandle(forReadingFrom: eventFile) else { return }
+        defer { try? handle.close() }
+        try? handle.seek(toOffset: eventReadOffset)
+        let data = handle.readDataToEndOfFile()
+        eventReadOffset += UInt64(data.count)
+        eventBuffer += String(decoding: data, as: UTF8.self)
+
+        while let newline = eventBuffer.firstIndex(of: "\n") {
+            let line = String(eventBuffer[..<newline])
+            eventBuffer.removeSubrange(...newline)
+            let fields = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+            guard let name = fields.first, !name.isEmpty else { continue }
+            func field(_ i: Int) -> String? { fields.count > i && !fields[i].isEmpty ? fields[i] : nil }
+            onEvent?(Event(
+                name: name,
+                trackID: field(1),
+                positionMs: field(2).flatMap { Int($0) },
+                volume: field(3).flatMap { Int($0) }
+            ))
+        }
+    }
+
     private func openLogFile() {
         try? logHandle?.close()
         let fm = FileManager.default
@@ -232,6 +308,8 @@ final class LibrespotManager {
 
     private func didTerminate(code: Int32) {
         process = nil
+        eventSource?.cancel()
+        eventSource = nil
         loginURL = nil
         try? FileManager.default.removeItem(at: pidFile)
 

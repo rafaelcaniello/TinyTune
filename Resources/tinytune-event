@@ -1,0 +1,5 @@
+#!/bin/sh
+# Run by librespot (--onevent) on each player event. Appends one tab-separated
+# line to the file TinyTune watches: event, track id, position (ms), volume (0-65535).
+[ -n "$TINYTUNE_EVENT_FILE" ] || exit 0
+printf '%s\t%s\t%s\t%s\n' "$PLAYER_EVENT" "$TRACK_ID" "$POSITION_MS" "$VOLUME" >> "$TINYTUNE_EVENT_FILE"

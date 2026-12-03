@@ -19,7 +19,9 @@ extension Array where Element == SpotifyImage {
 }
 
 struct Artist: Decodable, Hashable {
+    let id: String?
     let name: String
+    let uri: String?
 }
 
 struct Album: Decodable, Hashable {
@@ -100,8 +102,35 @@ struct Paging<T: Decodable>: Decodable {
 
 struct SearchResponse: Decodable {
     let tracks: Paging<Track>?
-    // The search endpoint sometimes returns `null` entries for playlists.
+    // The search endpoint sometimes returns `null` entries.
     let playlists: Paging<Playlist?>?
+    let albums: Paging<AlbumSummary?>?
+    let artists: Paging<ArtistSummary?>?
+}
+
+/// Album as returned by search, artist albums and recently-played lookups.
+struct AlbumSummary: Decodable, Hashable {
+    let id: String
+    let uri: String
+    let name: String
+    let images: [SpotifyImage]?
+    let artists: [Artist]?
+    let releaseDate: String?
+    let albumType: String?
+
+    var subtitle: String {
+        let year = releaseDate.map { String($0.prefix(4)) }
+        let kind = albumType == "single" ? "Single" : "Álbum"
+        return [kind, year, artists?.map(\.name).joined(separator: ", ")]
+            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+}
+
+struct ArtistSummary: Decodable, Hashable {
+    let id: String
+    let uri: String
+    let name: String
+    let images: [SpotifyImage]?
 }
 
 enum RepeatMode: String {
@@ -128,19 +157,6 @@ struct PlayHistoryItem: Decodable {
     let context: PlayHistoryContext?
 }
 
-struct AlbumDetail: Decodable {
-    let name: String
-    let uri: String
-    let images: [SpotifyImage]?
-    let artists: [Artist]?
-}
-
-struct ArtistDetail: Decodable {
-    let name: String
-    let uri: String
-    let images: [SpotifyImage]?
-}
-
 /// A playlist, album or artist the user played recently (what the official
 /// app shows on its home screen).
 struct RecentContext: Hashable {
@@ -148,8 +164,12 @@ struct RecentContext: Hashable {
     let name: String
     let subtitle: String
     let imageURL: URL?
-    /// Set when the playlist could be read, so it can be opened.
+    /// Set when the item can be opened (playlist readable, album, artist).
     let playlist: Playlist?
+    var album: AlbumSummary? = nil
+    var artist: ArtistSummary? = nil
+
+    var canOpen: Bool { playlist != nil || album != nil || artist != nil }
 }
 
 /// Entry of GET /playlists/{id}/items. Since Feb 2026 the track is under

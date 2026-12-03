@@ -10,6 +10,8 @@ final class PlayerStore {
     enum Route: Equatable {
         case main, settings, queue
         case playlist(Playlist)
+        case album(AlbumSummary)
+        case artist(ArtistSummary)
     }
 
     /// Last track played on any device (from recently-played), used to resume.
@@ -32,13 +34,17 @@ final class PlayerStore {
     private(set) var recentContexts: [RecentContext] = []
     private(set) var lastPlayed: LastPlayed?
 
-    /// Whether the current track is in "Músicas Curtidas" (nil = unknown).
-    private(set) var isLiked: Bool?
+    /// Liked state per track URI ("Músicas Curtidas"); missing = not checked yet.
+    private(set) var likes: [String: Bool] = [:]
 
-    // Playlist detail
-    private(set) var playlistTracks: [Track] = []
-    private(set) var playlistLoading = false
-    private(set) var playlistError: String?
+    /// Whether the current track is liked (nil = unknown).
+    var isLiked: Bool? { currentItem.flatMap { likes[$0.uri] } }
+
+    // Playlist / album / artist detail
+    private(set) var detailTracks: [Track] = []
+    private(set) var artistAlbums: [AlbumSummary] = []
+    private(set) var detailLoading = false
+    private(set) var detailError: String?
 
     // Queue
     private(set) var queue: [Track] = []
@@ -50,6 +56,8 @@ final class PlayerStore {
     var searchText = ""
     private(set) var trackResults: [Track] = []
     private(set) var playlistResults: [Playlist] = []
+    private(set) var albumResults: [AlbumSummary] = []
+    private(set) var artistResults: [ArtistSummary] = []
     private(set) var isSearching = false
 
     var errorMessage: String?
@@ -59,9 +67,11 @@ final class PlayerStore {
     @ObservationIgnored private var tick = 0
     @ObservationIgnored private var isPopoverOpen = false
     @ObservationIgnored private var recentLoadedAt: Date?
-    @ObservationIgnored private var likeCheckedURI: String?
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
     @ObservationIgnored private var nowPlaying: NowPlayingBridge?
+    @ObservationIgnored private var eventRefreshTask: Task<Void, Never>?
+    /// Volume events from librespot are ignored until this moment (see handle(_:)).
+    @ObservationIgnored private var ignoreVolumeEventsUntil = Date.distantPast
 
     init() {
         let auth = SpotifyAuth()
@@ -103,6 +113,7 @@ final class PlayerStore {
 
     func bootstrap() {
         nowPlaying = NowPlayingBridge(store: self)
+        librespot.onEvent = { [weak self] event in self?.handle(event) }
         if auth.isLoggedIn { startSession() }
     }
 
@@ -130,10 +141,10 @@ final class PlayerStore {
         recentContexts = []
         recentLoadedAt = nil
         lastPlayed = nil
-        isLiked = nil
-        likeCheckedURI = nil
+        likes = [:]
         queue = []
-        playlistTracks = []
+        detailTracks = []
+        artistAlbums = []
         nowPlaying?.update()
         trackResults = []
         playlistResults = []
@@ -179,6 +190,8 @@ final class PlayerStore {
     private func nextPollDelay() -> Duration {
         if macDevice == nil, librespot.isRunning { return .seconds(4) } // waiting for our device
         if isPopoverOpen { return isPlaying ? .seconds(3) : .seconds(5) }
+        // Playing on this Mac: librespot tells us about every change, polling is just a safety net.
+        if isPlayingHere, librespot.deliversEvents { return .seconds(60) }
         guard isPlaying else { return .seconds(30) }
         let remainingMs = duration - progress(at: Date())
         let seconds = min(15.0, max(2.0, Double(remainingMs) / 1000 + 1))
@@ -188,7 +201,7 @@ final class PlayerStore {
     func popoverDidOpen() {
         isPopoverOpen = true
         guard auth.isLoggedIn else { return }
-        likeCheckedURI = nil // re-check the heart for the current track
+        likes = [:] // liked state may have changed in other apps
         startPolling() // refresh right away
         Task {
             await loadRecent()
@@ -208,7 +221,7 @@ final class PlayerStore {
             playback = state
             playbackFetchedAt = Date()
             nowPlaying?.update()
-            if isPopoverOpen { await checkLikedIfNeeded() }
+            if isPopoverOpen, let item = state?.item { await checkLikes([item]) }
 
             // Devices change rarely; poll them less often once ours is known.
             if macDevice == nil || tick % 5 == 0 {
@@ -228,7 +241,42 @@ final class PlayerStore {
     private func autoTransferIfIdle() async {
         guard !didAutoTransfer, playback == nil, let id = macDevice?.id else { return }
         didAutoTransfer = true
+        quietVolumeEvents()
         _ = try? await api.send("PUT", "me/player", json: ["device_ids": [id], "play": false])
+    }
+
+    // MARK: - Player events (librespot --onevent)
+
+    private func handle(_ event: LibrespotManager.Event) {
+        switch event.name {
+        case "track_changed", "playing", "paused", "seeked", "stopped", "end_of_track", "unavailable":
+            if event.name == "track_changed" { quietVolumeEvents() }
+            refreshSoon()
+        case "loading", "play_request_id_changed", "session_connected":
+            quietVolumeEvents()
+        case "volume_changed":
+            // Volume set from the Spotify app (phone, desktop) → Mac output volume.
+            guard let volume = event.volume, Date() >= ignoreVolumeEventsUntil, isPlayingHere else { return }
+            systemVolume.set(Float(volume) / 65535)
+        default:
+            break
+        }
+    }
+
+    /// Spotify re-sends the device's stored volume when a session starts or
+    /// playback moves here; don't let that override the Mac volume.
+    private func quietVolumeEvents(for seconds: TimeInterval = 3) {
+        ignoreVolumeEventsUntil = max(ignoreVolumeEventsUntil, Date().addingTimeInterval(seconds))
+    }
+
+    /// Coalesces bursts of events into one refresh.
+    private func refreshSoon() {
+        eventRefreshTask?.cancel()
+        eventRefreshTask = Task {
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            await refresh()
+        }
     }
 
     // MARK: - Playback commands
@@ -258,6 +306,7 @@ final class PlayerStore {
         guard let id = macDevice?.id else {
             throw SpotifyAPIError(status: 0, message: "O player do TinyTune ainda não está pronto.", reason: nil)
         }
+        quietVolumeEvents()
         _ = try? await api.send("PUT", "me/player", json: ["device_ids": [id], "play": true])
         try? await Task.sleep(for: .milliseconds(900))
         await refresh()
@@ -309,6 +358,7 @@ final class PlayerStore {
             errorMessage = "O player do TinyTune ainda não apareceu no Spotify."
             return
         }
+        quietVolumeEvents()
         perform { try await self.api.send("PUT", "me/player", json: ["device_ids": [id], "play": true]) }
     }
 
@@ -429,14 +479,14 @@ final class PlayerStore {
                                  subtitle: "Última: \(lastTrack.name)", imageURL: lastTrack.artworkURL(minSize: 64),
                                  playlist: nil)
         case "album":
-            guard let album: AlbumDetail = try? await api.get("albums/\(id)") else { return nil }
+            guard let album: AlbumSummary = try? await api.get("albums/\(id)") else { return nil }
             let artists = album.artists?.map(\.name).joined(separator: ", ") ?? ""
             return RecentContext(uri: album.uri, name: album.name, subtitle: "Álbum · \(artists)",
-                                 imageURL: album.images?.best(minSize: 64), playlist: nil)
+                                 imageURL: album.images?.best(minSize: 64), playlist: nil, album: album)
         case "artist":
-            guard let artist: ArtistDetail = try? await api.get("artists/\(id)") else { return nil }
+            guard let artist: ArtistSummary = try? await api.get("artists/\(id)") else { return nil }
             return RecentContext(uri: artist.uri, name: artist.name, subtitle: "Artista",
-                                 imageURL: artist.images?.best(minSize: 64), playlist: nil)
+                                 imageURL: artist.images?.best(minSize: 64), playlist: nil, artist: artist)
         case "collection":
             return RecentContext(uri: context.uri, name: "Músicas Curtidas", subtitle: "Playlist",
                                  imageURL: nil, playlist: nil)
@@ -449,65 +499,113 @@ final class PlayerStore {
         perform { try await self.startPlayback(body: ["context_uri": recent.uri]) }
     }
 
-    // MARK: - Playlist detail
+    // MARK: - Detail screens (playlist, album, artist)
+
+    func open(recent: RecentContext) {
+        if let playlist = recent.playlist { open(playlist: playlist) }
+        else if let album = recent.album { open(album: album) }
+        else if let artist = recent.artist { open(artist: artist) }
+        else { play(recent: recent) }
+    }
 
     func open(playlist: Playlist) {
-        route = .playlist(playlist)
-        playlistTracks = []
-        playlistError = nil
-        playlistLoading = true
+        let route = Route.playlist(playlist)
+        loadDetail(route) {
+            // Feb 2026 API: /playlists/{id}/items with the track under "item".
+            let page: Paging<PlaylistEntry>? = try await self.api.get(
+                "playlists/\(playlist.id)/items", query: ["limit": "100", "additional_types": "track,episode"]
+            )
+            self.detailTracks = page?.items.compactMap(\.item) ?? []
+        } forbidden: {
+            "O Spotify só libera as músicas de playlists suas ou colaborativas para apps de terceiros. Você ainda pode tocá-la inteira."
+        }
+    }
+
+    func open(album: AlbumSummary) {
+        loadDetail(.album(album)) {
+            let page: Paging<Track>? = try await self.api.get("albums/\(album.id)/tracks", query: ["limit": "50"])
+            self.detailTracks = page?.items ?? []
+        } forbidden: {
+            "Não foi possível abrir este álbum. Você ainda pode tocá-lo inteiro."
+        }
+    }
+
+    /// Artist screen lists albums and singles (Spotify removed "top tracks" for dev-mode apps in Feb 2026).
+    func open(artist: ArtistSummary) {
+        loadDetail(.artist(artist)) {
+            let page: Paging<AlbumSummary?>? = try await self.api.get(
+                "artists/\(artist.id)/albums", query: ["include_groups": "album,single", "limit": "10"]
+            )
+            self.artistAlbums = page?.items.compactMap { $0 } ?? []
+        } forbidden: {
+            "Não foi possível carregar os álbuns deste artista."
+        }
+    }
+
+    private func loadDetail(
+        _ route: Route,
+        load: @escaping @MainActor () async throws -> Void,
+        forbidden: @escaping () -> String
+    ) {
+        self.route = route
+        detailTracks = []
+        artistAlbums = []
+        detailError = nil
+        detailLoading = true
         Task {
-            defer { playlistLoading = false }
+            defer { if self.route == route { detailLoading = false } }
             do {
-                // Feb 2026 API: /playlists/{id}/items with the track under "item".
-                let page: Paging<PlaylistEntry>? = try await api.get(
-                    "playlists/\(playlist.id)/items", query: ["limit": "100", "additional_types": "track,episode"]
-                )
-                guard route == .playlist(playlist) else { return }
-                playlistTracks = page?.items.compactMap(\.item) ?? []
+                try await load()
+                guard self.route == route else { return }
+                await checkLikes(detailTracks)
             } catch let error as SpotifyAPIError where error.status == 403 || error.status == 404 {
-                playlistError = "O Spotify só libera as músicas de playlists suas ou colaborativas para apps de terceiros. Você ainda pode tocá-la inteira."
+                if self.route == route { detailError = forbidden() }
             } catch {
-                if !Self.isCancellation(error) { playlistError = error.localizedDescription }
+                if !Self.isCancellation(error), self.route == route { detailError = error.localizedDescription }
             }
         }
     }
 
-    /// Plays `index` inside the playlist (by position, which also works for local files).
-    func play(playlist: Playlist, at index: Int?, shuffle: Bool = false) {
+    /// Plays a context (playlist, album, artist) from `index` (by position, works for local files too).
+    func play(contextURI: String, at index: Int?, shuffle: Bool = false) {
         perform {
             if shuffle {
                 _ = try? await self.api.send("PUT", "me/player/shuffle", query: ["state": "true"])
             }
-            var body: [String: Any] = ["context_uri": playlist.uri]
+            var body: [String: Any] = ["context_uri": contextURI]
             if let index { body["offset"] = ["position": index] }
             try await self.startPlayback(body: body)
         }
     }
 
-    // MARK: - Like
+    // MARK: - Like (any track)
 
-    private func checkLikedIfNeeded() async {
-        guard let uri = currentItem?.uri else {
-            isLiked = nil
-            return
+    /// Fetches the liked state of tracks not checked yet (40 URIs per request).
+    func checkLikes(_ tracks: [Track]) async {
+        let uris = Array(Set(tracks.map(\.uri).filter { $0.hasPrefix("spotify:track:") && likes[$0] == nil }))
+        for start in stride(from: 0, to: uris.count, by: 40) {
+            let chunk = Array(uris[start..<min(start + 40, uris.count)])
+            guard let result: [Bool] = try? await api.get("me/library/contains", query: ["uris": chunk.joined(separator: ",")]),
+                  result.count == chunk.count
+            else { continue }
+            for (uri, liked) in zip(chunk, result) { likes[uri] = liked }
         }
-        guard uri != likeCheckedURI else { return }
-        likeCheckedURI = uri
-        isLiked = nil
-        let result: [Bool]? = try? await api.get("me/library/contains", query: ["uris": uri])
-        if uri == currentItem?.uri { isLiked = result?.first }
     }
 
     func toggleLike() {
-        guard let uri = currentItem?.uri, let liked = isLiked else { return }
-        isLiked = !liked
+        if let item = currentItem { toggleLike(item) }
+    }
+
+    func toggleLike(_ track: Track) {
+        let uri = track.uri
+        guard let liked = likes[uri] else { return }
+        likes[uri] = !liked
         Task {
             do {
                 try await api.send(liked ? "DELETE" : "PUT", "me/library", query: ["uris": uri])
                 showNotice(liked ? "Removida das Músicas Curtidas" : "Adicionada às Músicas Curtidas")
             } catch {
-                if uri == currentItem?.uri { isLiked = liked }
+                likes[uri] = liked
                 if !Self.isCancellation(error) { errorMessage = error.localizedDescription }
             }
         }
@@ -526,14 +624,24 @@ final class PlayerStore {
         do {
             let response: QueueResponse? = try await api.get("me/player/queue")
             queue = response?.queue ?? []
+            await checkLikes(queue)
         } catch {
             if !Self.isCancellation(error) { errorMessage = error.localizedDescription }
         }
     }
 
+    /// Adds to the queue. With nothing playing anywhere there is no queue to add
+    /// to, so the track starts playing on this Mac instead.
     func addToQueue(_ track: Track) {
         Task {
             do {
+                if playback?.item == nil {
+                    try await startPlayback(body: ["uris": [track.uri]])
+                    showNotice("Nada tocando: começou a tocar \(track.name)")
+                    try? await Task.sleep(for: .milliseconds(400))
+                    await refresh()
+                    return
+                }
                 try await api.send("POST", "me/player/queue", query: ["uri": track.uri])
                 showNotice("Adicionada à fila: \(track.name)")
                 if route == .queue { await loadQueue() }
@@ -557,6 +665,8 @@ final class PlayerStore {
         guard !query.isEmpty else {
             trackResults = []
             playlistResults = []
+            albumResults = []
+            artistResults = []
             return
         }
         isSearching = true
@@ -564,11 +674,14 @@ final class PlayerStore {
         do {
             let response: SearchResponse? = try await api.get(
                 "search",
-                query: ["q": query, "type": "track,playlist", "limit": "10"]
+                query: ["q": query, "type": "track,artist,album,playlist", "limit": "8"]
             )
             guard query == searchText.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
             trackResults = response?.tracks?.items ?? []
             playlistResults = response?.playlists?.items.compactMap { $0 } ?? []
+            albumResults = response?.albums?.items.compactMap { $0 } ?? []
+            artistResults = response?.artists?.items.compactMap { $0 } ?? []
+            await checkLikes(trackResults)
         } catch {
             if !Self.isCancellation(error) { errorMessage = error.localizedDescription }
         }

@@ -30,10 +30,27 @@ cp -L "$LIBRESPOT" "$APP/Contents/MacOS/librespot"
 chmod 755 "$APP/Contents/MacOS/librespot"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+cp Resources/tinytune-event "$APP/Contents/Resources/tinytune-event"
+chmod 755 "$APP/Contents/Resources/tinytune-event"
 
-# Assinatura ad-hoc (uso local). O librespot é assinado antes do app.
-codesign --force --sign - "$APP/Contents/MacOS/librespot" >/dev/null
-codesign --force --sign - "$APP" >/dev/null
+# Assinatura estável: com um certificado fixo o macOS lembra o "Sempre permitir" do
+# Keychain entre builds. Ordem: $CODESIGN_IDENTITY, "TinyTune Dev", "Apple Development".
+# Sem nenhum, usa assinatura ad-hoc (o Keychain pergunta de novo a cada build).
+SIGN="-"
+IDENTITIES="$(security find-identity -v -p codesigning 2>/dev/null)"
+for candidate in "${CODESIGN_IDENTITY:-}" "TinyTune Dev" "Apple Development"; do
+    [[ -z "$candidate" ]] && continue
+    HASH="$(grep -F "$candidate" <<<"$IDENTITIES" | head -1 | awk '{print $2}' || true)"
+    if [[ -n "$HASH" ]]; then
+        SIGN="$HASH"
+        echo "Assinando com: $candidate"
+        break
+    fi
+done
+[[ "$SIGN" == "-" ]] && echo "Aviso: nenhum certificado de assinatura encontrado; usando ad-hoc (veja o README)." >&2
+# O librespot é assinado antes do app.
+codesign --force --sign "$SIGN" "$APP/Contents/MacOS/librespot" >/dev/null
+codesign --force --sign "$SIGN" "$APP" >/dev/null
 
 echo "Pronto: $APP ($(du -sh "$APP" | cut -f1))"
 
