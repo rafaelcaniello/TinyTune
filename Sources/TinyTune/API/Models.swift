@@ -115,3 +115,37 @@ enum RepeatMode: String {
         }
     }
 }
+
+// MARK: - Recently played
+
+struct PlayHistoryContext: Decodable {
+    let uri: String
+    let type: String
+}
+
+struct PlayHistoryItem: Decodable {
+    let track: Track
+    let context: PlayHistoryContext?
+}
+
+struct AlbumDetail: Decodable {
+    let name: String
+    let uri: String
+    let images: [SpotifyImage]?
+    let artists: [Artist]?
+}
+
+struct ArtistDetail: Decodable {
+    let name: String
+    let uri: String
+    let images: [SpotifyImage]?
+}
+
+/// A playlist, album or artist the user played recently (what the official
+/// app shows on its home screen).
+struct RecentContext: Hashable {
+    let uri: String
+    let name: String
+    let subtitle: String
+    let imageURL: URL?
+}

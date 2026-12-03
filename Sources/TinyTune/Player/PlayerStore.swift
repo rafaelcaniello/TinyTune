@@ -18,6 +18,7 @@ final class PlayerStore {
     private(set) var playbackFetchedAt = Date()
     private(set) var devices: [Device] = []
     private(set) var myPlaylists: [Playlist] = []
+    private(set) var recentContexts: [RecentContext] = []
 
     var searchText = ""
     private(set) var trackResults: [Track] = []
@@ -29,6 +30,8 @@ final class PlayerStore {
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private var didAutoTransfer = false
     @ObservationIgnored private var tick = 0
+    @ObservationIgnored private var isPopoverOpen = false
+    @ObservationIgnored private var recentLoadedAt: Date?
 
     init() {
         let auth = SpotifyAuth()
@@ -87,6 +90,8 @@ final class PlayerStore {
         playback = nil
         devices = []
         myPlaylists = []
+        recentContexts = []
+        recentLoadedAt = nil
         trackResults = []
         playlistResults = []
         searchText = ""
@@ -97,7 +102,10 @@ final class PlayerStore {
     private func startSession() {
         startPlayer()
         startPolling()
-        Task { await loadMyPlaylists() }
+        Task {
+            await loadRecent(force: true)
+            await loadMyPlaylists()
+        }
     }
 
     /// Starts (or restarts) the local player. Without cached credentials,
@@ -118,10 +126,35 @@ final class PlayerStore {
             while !Task.isCancelled {
                 guard let self else { return }
                 await self.refresh()
-                let delay: Duration = self.isPlaying || self.macDevice == nil ? .seconds(3) : .seconds(6)
-                try? await Task.sleep(for: delay)
+                try? await Task.sleep(for: self.nextPollDelay())
             }
         }
+    }
+
+    /// Poll often only while the popover is visible. When closed, just keep the
+    /// menu bar title current: wake up around the end of the current track.
+    private func nextPollDelay() -> Duration {
+        if macDevice == nil, librespot.isRunning { return .seconds(4) } // waiting for our device
+        if isPopoverOpen { return isPlaying ? .seconds(3) : .seconds(5) }
+        guard isPlaying else { return .seconds(30) }
+        let remainingMs = duration - progress(at: Date())
+        let seconds = min(15.0, max(2.0, Double(remainingMs) / 1000 + 1))
+        return .milliseconds(Int(seconds * 1000))
+    }
+
+    func popoverDidOpen() {
+        isPopoverOpen = true
+        guard auth.isLoggedIn else { return }
+        startPolling() // refresh right away
+        Task {
+            await loadRecent()
+            if myPlaylists.isEmpty { await loadMyPlaylists() }
+        }
+    }
+
+    func popoverDidClose() {
+        isPopoverOpen = false
+        route = .main
     }
 
     func refresh() async {
@@ -216,6 +249,29 @@ final class PlayerStore {
         perform { try await self.startPlayback(body: ["context_uri": playlist.uri]) }
     }
 
+    /// Spotify's personal "DJ" playlist. There is no official DJ API: we just
+    /// play this context (songs only, no voice) and check that it really started.
+    static let djURI = "spotify:playlist:37i9dQZF1EYkqdzj48dyYq"
+
+    var isPlayingDJ: Bool { playback?.context?.uri == Self.djURI }
+
+    func playDJ() {
+        errorMessage = nil
+        Task {
+            do {
+                try await startPlayback(body: ["context_uri": Self.djURI])
+                try? await Task.sleep(for: .seconds(2))
+                await refresh()
+                if !(isPlayingDJ && isPlaying) {
+                    errorMessage = "O Spotify não iniciou as recomendações agora. Tente de novo em instantes."
+                }
+            } catch {
+                if !Self.isCancellation(error) { errorMessage = error.localizedDescription }
+                await refresh()
+            }
+        }
+    }
+
     /// Plays on the active device; if there is none, on this Mac.
     private func startPlayback(body: [String: Any]?) async throws {
         var query: [String: String] = [:]
@@ -250,6 +306,65 @@ final class PlayerStore {
         } catch {
             if !Self.isCancellation(error) { errorMessage = error.localizedDescription }
         }
+    }
+
+    /// Playlists/albums/artists played recently, newest first (like the official home screen).
+    func loadRecent(force: Bool = false) async {
+        guard auth.isLoggedIn, !auth.needsReconnect else { return }
+        if !force, let loadedAt = recentLoadedAt, Date().timeIntervalSince(loadedAt) < 60 { return }
+        recentLoadedAt = Date()
+        do {
+            let page: Paging<PlayHistoryItem>? = try await api.get("me/player/recently-played", query: ["limit": "50"])
+            var seen = Set<String>()
+            var latest: [(PlayHistoryContext, Track)] = []
+            for item in page?.items ?? [] {
+                guard let context = item.context, seen.insert(context.uri).inserted else { continue }
+                latest.append((context, item.track))
+            }
+            var resolved: [RecentContext] = []
+            for (context, track) in latest.prefix(8) {
+                if let recent = await resolve(context, lastTrack: track) { resolved.append(recent) }
+            }
+            recentContexts = resolved
+        } catch {
+            recentLoadedAt = nil
+            if !Self.isCancellation(error) { errorMessage = error.localizedDescription }
+        }
+    }
+
+    private func resolve(_ context: PlayHistoryContext, lastTrack: Track) async -> RecentContext? {
+        let id = context.uri.split(separator: ":").last.map(String.init) ?? ""
+        switch context.type {
+        case "playlist":
+            if let playlist: Playlist = try? await api.get(
+                "playlists/\(id)", query: ["fields": "id,uri,name,images,owner(display_name)"]
+            ) {
+                let owner = playlist.owner?.displayName.map { " · \($0)" } ?? ""
+                return RecentContext(uri: playlist.uri, name: playlist.name, subtitle: "Playlist\(owner)",
+                                     imageURL: playlist.images?.best(minSize: 64))
+            }
+            // Spotify-made playlists (mixes, Discover Weekly…) can't be read by
+            // third-party apps, but they can still be played.
+            return RecentContext(uri: context.uri, name: "Playlist do Spotify",
+                                 subtitle: "Última: \(lastTrack.name)", imageURL: lastTrack.artworkURL(minSize: 64))
+        case "album":
+            guard let album: AlbumDetail = try? await api.get("albums/\(id)") else { return nil }
+            let artists = album.artists?.map(\.name).joined(separator: ", ") ?? ""
+            return RecentContext(uri: album.uri, name: album.name, subtitle: "Álbum · \(artists)",
+                                 imageURL: album.images?.best(minSize: 64))
+        case "artist":
+            guard let artist: ArtistDetail = try? await api.get("artists/\(id)") else { return nil }
+            return RecentContext(uri: artist.uri, name: artist.name, subtitle: "Artista",
+                                 imageURL: artist.images?.best(minSize: 64))
+        case "collection":
+            return RecentContext(uri: context.uri, name: "Músicas Curtidas", subtitle: "Playlist", imageURL: nil)
+        default:
+            return nil
+        }
+    }
+
+    func play(recent: RecentContext) {
+        perform { try await self.startPlayback(body: ["context_uri": recent.uri]) }
     }
 
     func search() async {

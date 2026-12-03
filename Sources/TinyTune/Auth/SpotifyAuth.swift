@@ -6,6 +6,8 @@ struct TokenSet: Codable {
     var accessToken: String
     var refreshToken: String
     var expiresAt: Date
+    /// Space-separated scopes granted (nil for tokens saved by older versions).
+    var scope: String?
 }
 
 enum AuthError: LocalizedError {
@@ -43,6 +45,7 @@ final class SpotifyAuth {
         "playlist-read-private",
         "playlist-read-collaborative",
         "user-library-read",
+        "user-read-recently-played",
     ]
 
     private static let clientIDKey = "spotifyClientID"
@@ -55,6 +58,14 @@ final class SpotifyAuth {
     private(set) var tokens: TokenSet?
     private(set) var isLoggingIn = false
     var isLoggedIn: Bool { tokens != nil }
+
+    /// True when the saved login is missing a scope this version needs
+    /// (e.g. after an update added one). Fixed by signing in again.
+    var needsReconnect: Bool {
+        guard let tokens else { return false }
+        let granted = Set((tokens.scope ?? "").split(separator: " ").map(String.init))
+        return !Set(Self.scopes.filter { $0 != "streaming" }).isSubset(of: granted)
+    }
 
     @ObservationIgnored private var refreshTask: Task<TokenSet, Error>?
     @ObservationIgnored private var activeServer: LoopbackServer?
@@ -137,7 +148,7 @@ final class SpotifyAuth {
                 "grant_type": "refresh_token",
                 "refresh_token": current.refreshToken,
                 "client_id": clientID,
-            ], previousRefreshToken: current.refreshToken)
+            ], previousRefreshToken: current.refreshToken, previousScope: current.scope)
         }
         refreshTask = task
         defer { refreshTask = nil }
@@ -160,7 +171,11 @@ final class SpotifyAuth {
         Keychain.save(newTokens, account: Self.tokenAccount)
     }
 
-    private func requestToken(_ form: [String: String], previousRefreshToken: String?) async throws -> TokenSet {
+    private func requestToken(
+        _ form: [String: String],
+        previousRefreshToken: String?,
+        previousScope: String? = nil
+    ) async throws -> TokenSet {
         var request = URLRequest(url: URL(string: "https://accounts.spotify.com/api/token")!)
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
@@ -176,6 +191,7 @@ final class SpotifyAuth {
             let access_token: String
             let expires_in: Int
             let refresh_token: String?
+            let scope: String?
         }
         let decoded = try JSONDecoder().decode(TokenResponse.self, from: data)
         guard let refresh = decoded.refresh_token ?? previousRefreshToken else {
@@ -184,7 +200,8 @@ final class SpotifyAuth {
         return TokenSet(
             accessToken: decoded.access_token,
             refreshToken: refresh,
-            expiresAt: Date().addingTimeInterval(TimeInterval(decoded.expires_in))
+            expiresAt: Date().addingTimeInterval(TimeInterval(decoded.expires_in)),
+            scope: decoded.scope ?? previousScope
         )
     }
 }

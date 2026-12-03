@@ -1,39 +1,46 @@
 import AppKit
+import Observation
 import SwiftUI
 
 @main
 struct TinyTuneApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @State private var store = PlayerStore.shared
 
+    // The menu bar item and popover are managed by AppDelegate (AppKit), so the
+    // SwiftUI view tree only exists while the popover is open.
     var body: some Scene {
-        MenuBarExtra {
-            ContentView()
-                .environment(store)
-        } label: {
-            MenuBarLabel(store: store)
-        }
-        .menuBarExtraStyle(.window)
+        Settings { EmptyView() }
     }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
+    private var statusItem: NSStatusItem!
+    private let popover = NSPopover()
     private var signalSources: [DispatchSourceSignal] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // No Dock icon even when run outside an .app bundle (swift run).
         NSApp.setActivationPolicy(.accessory)
 
-        // `kill`/`pkill` (SIGTERM) and Ctrl+C (SIGINT) should also stop librespot.
-        for sig in [SIGTERM, SIGINT] {
-            signal(sig, SIG_IGN)
-            let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
-            source.setEventHandler { NSApp.terminate(nil) }
-            source.resume()
-            signalSources.append(source)
+        // Keep cached artwork small: 4 MB in memory, 30 MB on disk.
+        URLCache.shared = URLCache(memoryCapacity: 4 * 1024 * 1024, diskCapacity: 30 * 1024 * 1024)
+
+        installSignalHandlers()
+
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        if let button = statusItem.button {
+            button.image = NSImage(systemSymbolName: "music.note", accessibilityDescription: "TinyTune")
+            button.imagePosition = .imageLeading
+            button.action = #selector(togglePopover)
+            button.target = self
         }
 
+        popover.behavior = .transient
+        popover.animates = true
+        popover.delegate = self
+
         MainActor.assumeIsolated {
+            observeMenuBarTitle()
             PlayerStore.shared.bootstrap()
         }
     }
@@ -43,19 +50,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             PlayerStore.shared.librespot.stop()
         }
     }
-}
 
-struct MenuBarLabel: View {
-    let store: PlayerStore
+    // MARK: - Popover
 
-    var body: some View {
-        if let title = store.menuBarTitle {
-            HStack(spacing: 4) {
-                Image(systemName: "music.note")
-                Text(title)
-            }
-        } else {
-            Image(systemName: "music.note")
+    @objc private func togglePopover() {
+        if popover.isShown {
+            popover.performClose(nil)
+            return
+        }
+        guard let button = statusItem.button else { return }
+
+        MainActor.assumeIsolated {
+            let store = PlayerStore.shared
+            let host = NSHostingController(rootView: ContentView().environment(store))
+            host.sizingOptions = .preferredContentSize
+            popover.contentViewController = host
+            store.popoverDidOpen()
+        }
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        NSApp.activate(ignoringOtherApps: true)
+        popover.contentViewController?.view.window?.makeKey()
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        // Drop the whole SwiftUI hierarchy (views, images) while closed.
+        popover.contentViewController = nil
+        MainActor.assumeIsolated {
+            PlayerStore.shared.popoverDidClose()
+        }
+    }
+
+    // MARK: - Menu bar title
+
+    /// Re-renders the status item title whenever `menuBarTitle` changes.
+    @MainActor
+    private func observeMenuBarTitle() {
+        let store = PlayerStore.shared
+        let title = withObservationTracking {
+            store.menuBarTitle
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.observeMenuBarTitle() }
+        }
+        statusItem.button?.title = title.map { " \($0)" } ?? ""
+    }
+
+    // MARK: - Signals
+
+    /// `kill`/`pkill` (SIGTERM) and Ctrl+C (SIGINT) should also stop librespot.
+    private func installSignalHandlers() {
+        for sig in [SIGTERM, SIGINT] {
+            signal(sig, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+            source.setEventHandler { NSApp.terminate(nil) }
+            source.resume()
+            signalSources.append(source)
         }
     }
 }

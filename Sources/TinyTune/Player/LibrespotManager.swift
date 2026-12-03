@@ -70,6 +70,14 @@ final class LibrespotManager {
     private var credentialsFile: URL { systemCacheDir.appendingPathComponent("credentials.json") }
     private var pidFile: URL { supportDir.appendingPathComponent("librespot.pid") }
 
+    /// ~/Library/Logs/TinyTune/librespot.log (recreated on every start).
+    var logFile: URL {
+        FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Logs/TinyTune/librespot.log")
+    }
+
+    @ObservationIgnored private var logHandle: FileHandle?
+
     private var audioCacheDir: URL {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("TinyTune/audio", isDirectory: true)
@@ -86,6 +94,7 @@ final class LibrespotManager {
 
         killOrphan()
         prepareDirectories()
+        openLogFile()
 
         let needsLogin = !hasCachedCredentials
         var args = [
@@ -105,6 +114,10 @@ final class LibrespotManager {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: binary)
         process.arguments = args
+        // Extra detail for Spotify Connect commands (what the phone sends) in the log file.
+        var env = ProcessInfo.processInfo.environment
+        env["RUST_LOG"] = "info,librespot_connect=debug"
+        process.environment = env
 
         let pipe = Pipe()
         process.standardOutput = pipe
@@ -181,7 +194,16 @@ final class LibrespotManager {
         try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: systemCacheDir.path)
     }
 
+    private func openLogFile() {
+        try? logHandle?.close()
+        let fm = FileManager.default
+        try? fm.createDirectory(at: logFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        fm.createFile(atPath: logFile.path, contents: nil)
+        logHandle = try? FileHandle(forWritingTo: logFile)
+    }
+
     private func ingest(_ text: String) {
+        logHandle?.write(Data(text.utf8))
         for line in text.split(whereSeparator: \.isNewline) {
             let line = String(line)
             logLines.append(line)

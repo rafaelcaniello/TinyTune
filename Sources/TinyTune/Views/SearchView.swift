@@ -30,6 +30,20 @@ struct SearchView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
                     if store.searchText.trimmingCharacters(in: .whitespaces).isEmpty {
+                        DJRow()
+                        if store.auth.needsReconnect {
+                            ReconnectHint()
+                        } else if !store.recentContexts.isEmpty {
+                            SectionTitle("Tocadas recentemente")
+                            ForEach(store.recentContexts, id: \.uri) { recent in
+                                ResultRow(
+                                    title: recent.name,
+                                    subtitle: recent.subtitle,
+                                    artwork: recent.imageURL,
+                                    trailing: nil
+                                ) { store.play(recent: recent) }
+                            }
+                        }
                         SectionTitle("Suas playlists")
                         if store.myPlaylists.isEmpty {
                             EmptyHint("Nenhuma playlist encontrada.")
@@ -68,6 +82,61 @@ struct SearchView: View {
             guard !Task.isCancelled else { return }
             await store.search()
         }
+    }
+}
+
+private struct ReconnectHint: View {
+    @Environment(PlayerStore.self) private var store
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "clock.arrow.circlepath")
+                .foregroundStyle(.secondary)
+            Text("Reconecte sua conta para ver as tocadas recentemente.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Button("Reconectar") { store.login() }
+                .controlSize(.small)
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 8)
+    }
+}
+
+private struct DJRow: View {
+    @Environment(PlayerStore.self) private var store
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: store.playDJ) {
+            HStack(spacing: 10) {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(LinearGradient(colors: [.purple, .teal], startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .frame(width: 36, height: 36)
+                    .overlay {
+                        Image(systemName: store.isPlayingDJ ? "waveform" : "sparkles")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.white)
+                    }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Recomendadas pra você")
+                        .font(.system(size: 12.5, weight: .semibold))
+                    Text(store.isPlayingDJ ? "Tocando agora" : "Mix de músicas escolhidas pelo Spotify")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+            .background(RoundedRectangle(cornerRadius: 6).fill(.primary.opacity(hovering ? 0.07 : 0)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .padding(.top, 4)
     }
 }
 
