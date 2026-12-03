@@ -49,6 +49,8 @@ final class PlayerStore {
     // Queue
     private(set) var queue: [Track] = []
     private(set) var queueLoading = false
+    /// Index in `queue` being skipped to (nil when idle).
+    private(set) var skippingToQueueIndex: Int?
 
     /// Short confirmation shown in the footer ("Adicionada à fila").
     private(set) var notice: String?
@@ -630,9 +632,78 @@ final class PlayerStore {
         }
     }
 
+    /// Jumps to `index` in the queue. The Web API has no "play queue item"
+    /// command, so this skips forward `index + 1` times, like pressing "next".
+    func skipToQueueItem(at index: Int) {
+        guard skippingToQueueIndex == nil, queue.indices.contains(index) else { return }
+        let target = queue[index]
+        skippingToQueueIndex = index
+        errorMessage = nil
+        showNotice("Pulando para \(target.name)…")
+        Task {
+            defer { skippingToQueueIndex = nil }
+            do {
+                for _ in 0...index {
+                    try await api.send("POST", "me/player/next")
+                    try? await Task.sleep(for: .milliseconds(150))
+                }
+                try? await Task.sleep(for: .milliseconds(400))
+                await refresh()
+                await loadQueue()
+            } catch {
+                if !Self.isCancellation(error) { errorMessage = error.localizedDescription }
+                await refresh()
+            }
+        }
+    }
+
+    /// Whether queue items can be removed: needs our player (the Web API can't do it).
+    var canEditQueue: Bool { isPlayingHere && librespot.isRunning }
+
+    func removeFromQueue(at index: Int) {
+        guard queue.indices.contains(index) else { return }
+        guard canEditQueue else {
+            errorMessage = "Para remover da fila, a música precisa estar tocando neste Mac."
+            return
+        }
+        let track = queue[index]
+        // Which copy of this track (the same song can be queued more than once).
+        let occurrence = queue[..<index].filter { $0.uri == track.uri }.count
+        guard librespot.removeFromQueue(uri: track.uri, occurrence: occurrence) else {
+            errorMessage = "O player não respondeu. Tente de novo."
+            return
+        }
+        queue.remove(at: index)
+        showNotice("Removida da fila: \(track.name)")
+        Task {
+            try? await Task.sleep(for: .milliseconds(800))
+            await loadQueue() // re-sync with what Spotify reports
+        }
+    }
+
+    /// Adds to the front of the queue. The Web API can only append, so this goes
+    /// through our player; elsewhere it falls back to the end of the queue.
+    func playNext(_ track: Track) {
+        guard playback?.item != nil else {
+            addToQueue(track) // nothing playing: starts the track
+            return
+        }
+        guard canEditQueue, librespot.queueNext(uri: track.uri) else {
+            addToQueue(track, notice: "\"Em seguida\" só funciona tocando neste Mac. Foi adicionada à fila.")
+            return
+        }
+        showNotice("Toca em seguida: \(track.name)")
+        if route == .queue {
+            Task {
+                try? await Task.sleep(for: .milliseconds(800))
+                await loadQueue()
+            }
+        }
+    }
+
     /// Adds to the queue. With nothing playing anywhere there is no queue to add
     /// to, so the track starts playing on this Mac instead.
-    func addToQueue(_ track: Track) {
+    func addToQueue(_ track: Track, notice: String? = nil) {
         Task {
             do {
                 if playback?.item == nil {
@@ -643,7 +714,7 @@ final class PlayerStore {
                     return
                 }
                 try await api.send("POST", "me/player/queue", query: ["uri": track.uri])
-                showNotice("Adicionada à fila: \(track.name)")
+                showNotice(notice ?? "Adicionada à fila: \(track.name)")
                 if route == .queue { await loadQueue() }
             } catch {
                 if !Self.isCancellation(error) { errorMessage = error.localizedDescription }

@@ -182,7 +182,16 @@ struct QueueView: View {
                 TrackRow(track: current) {}
             }
 
-            SectionTitle("A seguir")
+            HStack {
+                SectionTitle("A seguir")
+                Spacer()
+                if !store.queue.isEmpty {
+                    Text(store.canEditQueue ? "Arraste para a esquerda para remover" : "Remover só tocando neste Mac")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                        .padding(.top, 6)
+                }
+            }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
                     if store.queueLoading && store.queue.isEmpty {
@@ -193,8 +202,12 @@ struct QueueView: View {
                     } else if store.queue.isEmpty {
                         EmptyHint("Nada na fila. Passe o mouse numa música e clique em + para adicionar.")
                     }
-                    ForEach(Array(store.queue.prefix(30).enumerated()), id: \.offset) { _, track in
-                        TrackRow(track: track) {}
+                    ForEach(Array(store.queue.prefix(30).enumerated()), id: \.offset) { index, track in
+                        TrackRow(
+                            track: track,
+                            onRemove: store.canEditQueue ? { store.removeFromQueue(at: index) } : nil
+                        ) { store.skipToQueueItem(at: index) }
+                        .opacity(store.skippingToQueueIndex.map { index < $0 ? 0.4 : 1 } ?? 1) // dim the tracks being skipped
                     }
                 }
             }

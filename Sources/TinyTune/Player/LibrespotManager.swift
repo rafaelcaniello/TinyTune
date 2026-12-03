@@ -57,6 +57,8 @@ final class LibrespotManager {
     private(set) var loginURL: URL?
 
     @ObservationIgnored private var process: Process?
+    /// librespot's stdin: line commands added by patches/librespot-0.8.0-remove-from-queue.patch.
+    @ObservationIgnored private var commandInput: FileHandle?
     @ObservationIgnored private var stopping = false
     @ObservationIgnored private var restartAfterExit = false
     @ObservationIgnored private var credentialsRejected = false
@@ -158,6 +160,10 @@ final class LibrespotManager {
         }
         process.environment = env
 
+        let input = Pipe()
+        process.standardInput = input
+        commandInput = input.fileHandleForWriting
+
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = pipe
@@ -188,6 +194,30 @@ final class LibrespotManager {
         loginURL = nil
         status = needsLogin ? .waitingForLogin : .starting
         try? String(process.processIdentifier).write(to: pidFile, atomically: true, encoding: .utf8)
+    }
+
+    /// Removes the `occurrence`-th upcoming entry with `uri` from the queue.
+    /// Only works while this Mac is the active Spotify device.
+    @discardableResult
+    func removeFromQueue(uri: String, occurrence: Int) -> Bool {
+        send("remove_queue\t\(uri)\t\(occurrence)")
+    }
+
+    /// Adds `uri` to the front of the queue ("tocar em seguida").
+    /// Only works while this Mac is the active Spotify device.
+    @discardableResult
+    func queueNext(uri: String) -> Bool {
+        send("queue_next\t\(uri)")
+    }
+
+    private func send(_ command: String) -> Bool {
+        guard isRunning, let commandInput else { return false }
+        do {
+            try commandInput.write(contentsOf: Data((command + "\n").utf8))
+            return true
+        } catch {
+            return false
+        }
     }
 
     func stop() {
@@ -308,6 +338,8 @@ final class LibrespotManager {
 
     private func didTerminate(code: Int32) {
         process = nil
+        try? commandInput?.close()
+        commandInput = nil
         eventSource?.cancel()
         eventSource = nil
         loginURL = nil

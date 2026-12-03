@@ -232,19 +232,38 @@ struct AlbumRow: View {
 }
 
 /// A track row: tap plays; on hover shows ♡ (like) and + (add to queue);
-/// right-click offers the same actions.
+/// right-click offers the same actions. Swipe left → "em seguida" (front of the
+/// queue); in the queue screen, swipe left → remove.
 struct TrackRow: View {
     @Environment(PlayerStore.self) private var store
     let track: Track
     var artwork: URL?
     var leading: String?
+    /// Set in the queue screen: shows a "remove" button and menu item.
+    var onRemove: (() -> Void)?
     let action: () -> Void
 
-    init(track: Track, artwork: URL? = nil, leading: String? = nil, action: @escaping () -> Void) {
+    init(
+        track: Track, artwork: URL? = nil, leading: String? = nil,
+        onRemove: (() -> Void)? = nil, action: @escaping () -> Void
+    ) {
         self.track = track
         self.artwork = artwork
         self.leading = leading
+        self.onRemove = onRemove
         self.action = action
+    }
+
+    /// Revealed by swiping left: remove (queue screen) or "em seguida".
+    private var trailingSwipe: [SwipeAction] {
+        if let onRemove {
+            return [SwipeAction(title: "Remover", systemImage: "trash.fill", tint: .red, isDestructive: true, action: onRemove)]
+        }
+        return [
+            SwipeAction(title: "Em seguida", systemImage: "text.line.first.and.arrowtriangle.forward", tint: .green) {
+                store.playNext(track)
+            },
+        ]
     }
 
     var body: some View {
@@ -254,16 +273,24 @@ struct TrackRow: View {
             artwork: artwork ?? track.artworkURL(minSize: 64),
             trailing: track.durationMs.map(formatTime),
             highlighted: track.uri == store.currentItem?.uri,
-            hoverActions: { TrackActions(track: track) },
+            hoverActions: { TrackActions(track: track, onRemove: onRemove) },
             action: action
         )
-        .contextMenu { TrackMenu(track: track) }
+        .swipeRow(trailing: trailingSwipe)
+        .contextMenu {
+            TrackMenu(track: track)
+            if let onRemove {
+                Divider()
+                Button("Remover da fila", systemImage: "minus.circle", role: .destructive, action: onRemove)
+            }
+        }
     }
 }
 
 private struct TrackActions: View {
     @Environment(PlayerStore.self) private var store
     let track: Track
+    var onRemove: (() -> Void)?
 
     var body: some View {
         HStack(spacing: 2) {
@@ -275,8 +302,12 @@ private struct TrackActions: View {
                     tint: liked ? .green : .secondary
                 ) { store.toggleLike(track) }
             }
-            IconButton(systemName: "text.badge.plus", help: "Adicionar à fila", size: 12) {
-                store.addToQueue(track)
+            if let onRemove {
+                IconButton(systemName: "minus.circle", help: "Remover da fila", size: 12, action: onRemove)
+            } else {
+                IconButton(systemName: "text.line.first.and.arrowtriangle.forward", help: "Tocar em seguida", size: 12) {
+                    store.playNext(track)
+                }
             }
         }
     }
@@ -364,7 +395,7 @@ struct TrackMenu: View {
 
     var body: some View {
         Button("Tocar", systemImage: "play.fill") { store.play(track: track) }
-        Button("Adicionar à fila", systemImage: "text.badge.plus") { store.addToQueue(track) }
+        Button("Tocar em seguida", systemImage: "text.line.first.and.arrowtriangle.forward") { store.playNext(track) }
         if let liked = store.likes[track.uri] {
             Button(liked ? "Remover das Músicas Curtidas" : "Curtir", systemImage: liked ? "heart.slash" : "heart") {
                 store.toggleLike(track)

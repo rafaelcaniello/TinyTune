@@ -1,0 +1,189 @@
+diff --git a/connect/src/spirc.rs b/connect/src/spirc.rs
+index 3f9a06f..5dd4d55 100644
+--- a/connect/src/spirc.rs
++++ b/connect/src/spirc.rs
+@@ -132,6 +132,8 @@ enum SpircCommand {
+     Activate,
+     Transfer(Option<TransferRequest>),
+     Load(LoadRequest),
++    RemoveFromQueue { uri: String, occurrence: usize },
++    QueueNext(String),
+ }
+ 
+ const CONTEXT_FETCH_THRESHOLD: usize = 2;
+@@ -321,6 +323,23 @@ impl Spirc {
+         Ok(self.commands.send(SpircCommand::Next)?)
+     }
+ 
++    /// Removes an upcoming track: the `occurrence`-th (0-based) entry with `uri`
++    /// in the next tracks, i.e. the queue as shown by the Spotify apps.
++    ///
++    /// Does nothing if we are not the active device.
++    pub fn remove_from_queue(&self, uri: String, occurrence: usize) -> Result<(), Error> {
++        Ok(self
++            .commands
++            .send(SpircCommand::RemoveFromQueue { uri, occurrence })?)
++    }
++
++    /// Adds a track to the front of the queue ("play next").
++    ///
++    /// Does nothing if we are not the active device.
++    pub fn queue_next(&self, uri: String) -> Result<(), Error> {
++        Ok(self.commands.send(SpircCommand::QueueNext(uri))?)
++    }
++
+     /// Increases the volume by configured steps of [ConnectConfig].
+     ///
+     /// Does nothing if we are not the active device.
+@@ -679,6 +698,15 @@ impl SpircTask {
+             SpircCommand::SetPosition(position) => self.handle_seek(position),
+             SpircCommand::SetVolume(volume) => self.set_volume(volume),
+             SpircCommand::Load(command) => self.handle_load(command, None, None).await?,
++            SpircCommand::RemoveFromQueue { uri, occurrence } => {
++                if self.connect_state.remove_next_track(&uri, occurrence) {
++                    self.connect_state.fill_up_next_tracks()?;
++                    self.connect_state.update_queue_revision();
++                } else {
++                    warn!("could not remove {uri} (#{occurrence}) from the queue: not found");
++                }
++            }
++            SpircCommand::QueueNext(uri) => self.connect_state.add_to_queue_front(uri),
+         };
+ 
+         self.notify().await
+diff --git a/connect/src/state/tracks.rs b/connect/src/state/tracks.rs
+index 8619035..01f1f80 100644
+--- a/connect/src/state/tracks.rs
++++ b/connect/src/state/tracks.rs
+@@ -232,6 +232,27 @@ impl<'ct> ConnectState {
+         self.player_mut().track = MessageField::some(track)
+     }
+ 
++    /// Removes the `occurrence`-th (0-based) upcoming track with `uri`.
++    /// Returns whether a track was removed.
++    pub fn remove_next_track(&mut self, uri: &str, occurrence: usize) -> bool {
++        let position = self
++            .next_tracks()
++            .iter()
++            .enumerate()
++            .filter(|(_, track)| track.uri == uri)
++            .nth(occurrence)
++            .map(|(index, _)| index);
++
++        match position {
++            Some(index) => {
++                let removed = self.next_tracks_mut().remove(index);
++                debug!("removed {} at {index} from next tracks", removed.uri);
++                true
++            }
++            None => false,
++        }
++    }
++
+     pub fn set_next_tracks(&mut self, mut tracks: Vec<ProvidedTrack>) {
+         // mobile only sends a set_queue command instead of an add_to_queue command
+         // in addition to handling the mobile add_to_queue handling, this should also handle
+@@ -411,6 +432,26 @@ impl<'ct> ConnectState {
+         Ok(())
+     }
+ 
++    /// Inserts `uri` at the front of the queue ("play next").
++    pub fn add_to_queue_front(&mut self, uri: String) {
++        let mut track = ProvidedTrack::new();
++        track.uri = uri;
++        track.uid = format!("q{}", self.queue_count);
++        self.queue_count += 1;
++        track.set_provider(Provider::Queue);
++        track.set_from_queue(true);
++
++        debug!("queue_next: {} at 0 of {}", track.uri, self.next_tracks().len() + 1);
++        let next_tracks = self.next_tracks_mut();
++        next_tracks.insert(0, track);
++        while next_tracks.len() > SPOTIFY_MAX_NEXT_TRACKS_SIZE {
++            next_tracks.pop();
++        }
++
++        self.update_queue_revision();
++        self.update_restrictions();
++    }
++
+     pub fn add_to_queue(&mut self, mut track: ProvidedTrack, rev_update: bool) {
+         track.uid = format!("q{}", self.queue_count);
+         self.queue_count += 1;
+@@ -422,8 +463,10 @@ impl<'ct> ConnectState {
+ 
+         let next_tracks = self.next_tracks_mut();
+         if let Some(next_not_queued_track) = next_tracks.iter().position(|t| !t.is_queue()) {
++            debug!("add_to_queue: {} at {next_not_queued_track} (after the queued tracks)", track.uri);
+             next_tracks.insert(next_not_queued_track, track);
+         } else {
++            debug!("add_to_queue: {} at the end ({})", track.uri, next_tracks.len());
+             next_tracks.push(track)
+         }
+ 
+diff --git a/src/main.rs b/src/main.rs
+index fb85803..5eae747 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -1877,6 +1877,32 @@ async fn set_env_var<K: AsRef<OsStr>, V: AsRef<OsStr>>(key: K, value: V) {
+     drop(permit);
+ }
+ 
++/// Commands written to stdin by an embedding app (TinyTune patch).
++fn handle_stdin_command(line: &str, spirc: Option<&Spirc>) {
++    let mut parts = line.trim_end().split('\t');
++    match (parts.next(), parts.next(), parts.next()) {
++        (Some("remove_queue"), Some(uri), Some(occurrence)) => {
++            let (Some(spirc), Ok(occurrence)) = (spirc, occurrence.parse::<usize>()) else {
++                warn!("ignoring stdin command: {line}");
++                return;
++            };
++            if let Err(e) = spirc.remove_from_queue(uri.to_string(), occurrence) {
++                error!("remove_queue failed: {e}");
++            }
++        }
++        (Some("queue_next"), Some(uri), _) => match spirc {
++            Some(spirc) => {
++                if let Err(e) = spirc.queue_next(uri.to_string()) {
++                    error!("queue_next failed: {e}");
++                }
++            }
++            None => warn!("ignoring stdin command: {line}"),
++        },
++        _ if line.trim().is_empty() => {}
++        _ => warn!("unknown stdin command: {line}"),
++    }
++}
++
+ #[tokio::main(flavor = "current_thread")]
+ async fn main() {
+     const RUST_BACKTRACE: &str = "RUST_BACKTRACE";
+@@ -2005,8 +2031,28 @@ async fn main() {
+         }
+     }
+ 
++    // Line commands on stdin (TinyTune patch):
++    //   "remove_queue\t<uri>\t<occurrence>"  and  "queue_next\t<uri>"
++    let (stdin_tx, mut stdin_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
++    std::thread::spawn(move || {
++        use std::io::BufRead;
++        for line in std::io::stdin().lock().lines() {
++            let Ok(line) = line else { break };
++            if stdin_tx.send(line).is_err() {
++                break;
++            }
++        }
++    });
++    let mut stdin_open = true;
++
+     loop {
+         tokio::select! {
++            line = stdin_rx.recv(), if stdin_open => {
++                match line {
++                    Some(line) => handle_stdin_command(&line, spirc.as_ref()),
++                    None => stdin_open = false,
++                }
++            },
+             credentials = async {
+                 match discovery.as_mut() {
+                     Some(d) => d.next().await,

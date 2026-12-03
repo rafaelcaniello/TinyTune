@@ -10,8 +10,9 @@ Player do Spotify que mora na barra de menu do macOS. Toca o áudio no próprio 
 - **Busca** de músicas, artistas, álbuns e playlists, com filtros.
 - **Playlists, álbuns e artistas:** abrir e tocar a partir de qualquer faixa. O artista mostra álbuns e singles.
 - **Tocadas recentemente**, **Suas playlists** e **Recomendadas pra você**.
-- **Curtir** e **adicionar à fila** qualquer música: ♡ e + ao passar o mouse, ou clique com o botão direito.
-- **Fila:** ver o que vem a seguir.
+- **Curtir** qualquer música: ♡ ao passar o mouse, ou clique com o botão direito.
+- **Deslizar para a esquerda** numa música (trackpad ou arrastando com o mouse), o **+** ao passar o mouse ou o clique com o botão direito: **Tocar em seguida**, que coloca a música no começo da fila.
+- **Fila:** ver o que vem a seguir, clicar numa música para pular até ela e **deslizar para a esquerda** (ou −) para remover. Remover e "tocar em seguida" funcionam com a música tocando neste Mac.
 - **Teclas de mídia** e **Tocando agora** da Central de Controle.
 - **Volume do Mac:** o slider controla o volume do sistema. Mudar o volume pelo app do Spotify no celular também muda o volume do Mac.
 - **Spotify Connect:** o Mac aparece como o dispositivo **TinyTune** no celular, e dá para transferir a música para cá com "Tocar neste Mac".
@@ -52,8 +53,9 @@ Player do Spotify que mora na barra de menu do macOS. Toca o áudio no próprio 
    |---|---|
    | `librespot-0.8.0-empty-track-uri.patch` ([librespot#1795](https://github.com/librespot-org/librespot/pull/1795)) | Escolher uma música no meio de uma playlist pelo app do celular começava pela primeira ([#1841](https://github.com/librespot-org/librespot/issues/1841)). |
    | `librespot-0.8.0-queue-track-shuffle-repeat.patch` (correção própria) | Com a música atual vinda da fila, desligar o aleatório ou mudar o repetir falhava ("Restriction violated"). |
+   | `librespot-0.8.0-stdin-queue-commands.patch` (adição própria) | Comandos pela entrada padrão (`remove_queue`, `queue_next`) para remover da fila e "tocar em seguida", que a Web API não oferece. |
 
-   Quando sair uma versão oficial com essas correções, troque `LIBRESPOT_TAG` no script e remova o patch correspondente.
+   Quando sair uma versão oficial com as correções, troque `LIBRESPOT_TAG` no script e remova os patches correspondentes. O de comandos pela entrada padrão é específico do TinyTune.
 
 2. **Crie um app** em [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard):
    - **Redirect URI:** `http://127.0.0.1:8765/callback`
@@ -100,7 +102,8 @@ O projeto não tem testes automatizados do app. Os patches do librespot rodam os
    - mudar o volume. O volume do Mac acompanha;
    - adicionar uma música à fila, deixar ela tocar e ligar e desligar o aleatório e o repetir.
 6. **Navegação:** abrir uma playlist sua, um álbum e um artista, e tocar a partir de uma faixa no meio.
-7. **Fila e curtir:** ♡ e + numa música que não está tocando e conferir na tela da fila (☰).
+7. **Fila e curtir:** ♡ e + (tocar em seguida) numa música que não está tocando e conferir na tela da fila (☰).
+8. **Deslizar:** numa busca, deslizar uma música para a esquerda (longo: toca em seguida; curto: mostra o botão). Na fila, clicar numa música mais abaixo e deslizar outra para a esquerda para remover. Conferir no celular que a fila mudou.
 
 **Logs:** o log do player fica em `~/Library/Logs/TinyTune/librespot.log`, com detalhes dos comandos do Spotify Connect. Ele é recriado a cada início.
 

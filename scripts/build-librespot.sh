@@ -11,6 +11,11 @@
 #     ou mudar o repetir falhava com "could not find track None in context"
 #     (o Spotify mostrava "Restriction violated"). Agora mantém a música atual e
 #     refaz as próximas a partir do contexto.
+#   librespot-0.8.0-stdin-queue-commands.patch  -> adição própria
+#     A Web API não remove itens da fila nem adiciona no começo ("tocar em seguida").
+#     Este patch aceita comandos na entrada padrão, usados pelo TinyTune quando a
+#     música está tocando neste Mac:
+#       remove_queue<TAB>uri<TAB>ocorrência   e   queue_next<TAB>uri
 #
 # Requer Rust: brew install rust
 set -euo pipefail
