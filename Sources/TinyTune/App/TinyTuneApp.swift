@@ -18,9 +18,21 @@ struct TinyTuneApp: App {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var signalSources: [DispatchSourceSignal] = []
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         // No Dock icon even when run outside an .app bundle (swift run).
         NSApp.setActivationPolicy(.accessory)
+
+        // `kill`/`pkill` (SIGTERM) and Ctrl+C (SIGINT) should also stop librespot.
+        for sig in [SIGTERM, SIGINT] {
+            signal(sig, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+            source.setEventHandler { NSApp.terminate(nil) }
+            source.resume()
+            signalSources.append(source)
+        }
+
         MainActor.assumeIsolated {
             PlayerStore.shared.bootstrap()
         }

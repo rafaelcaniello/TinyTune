@@ -33,7 +33,11 @@ final class LibrespotManager {
     }
 
     static let deviceName = "TinyTune"
-    static let candidatePaths = ["/opt/homebrew/bin/librespot", "/usr/local/bin/librespot"]
+    /// Bundled copy first (TinyTune.app/Contents/MacOS/librespot), then Homebrew.
+    static var candidatePaths: [String] {
+        let bundled = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/librespot").path
+        return [bundled, "/opt/homebrew/bin/librespot", "/usr/local/bin/librespot"]
+    }
 
     private(set) var status: Status = .stopped
     private(set) var logLines: [String] = []

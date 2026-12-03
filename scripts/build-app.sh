@@ -1,7 +1,19 @@
 #!/usr/bin/env bash
-# Compila em release e empacota o TinyTune.app em ./build
+# Compila em release e empacota o TinyTune.app em ./build, com o librespot embutido.
+#   ./scripts/build-app.sh            -> gera build/TinyTune.app
+#   ./scripts/build-app.sh --install  -> também copia para /Applications
+# O app não é adicionado aos itens de login: só abre quando você abrir.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+INSTALL=0
+[[ "${1:-}" == "--install" ]] && INSTALL=1
+
+LIBRESPOT="$(command -v librespot || true)"
+if [[ -z "$LIBRESPOT" ]]; then
+    echo "librespot não encontrado. Instale com: brew install librespot" >&2
+    exit 1
+fi
 
 swift build -c release
 
@@ -9,7 +21,19 @@ APP="build/TinyTune.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp .build/release/TinyTune "$APP/Contents/MacOS/TinyTune"
+cp -L "$LIBRESPOT" "$APP/Contents/MacOS/librespot"
+chmod 755 "$APP/Contents/MacOS/librespot"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
+
+# Assinatura ad-hoc (uso local). O librespot é assinado antes do app.
+codesign --force --sign - "$APP/Contents/MacOS/librespot" >/dev/null
 codesign --force --sign - "$APP" >/dev/null
 
-echo "Pronto: $APP"
+echo "Pronto: $APP ($(du -sh "$APP" | cut -f1))"
+
+if [[ $INSTALL -eq 1 ]]; then
+    pkill -f "TinyTune.app/Contents/MacOS/TinyTune" 2>/dev/null || true
+    rm -rf /Applications/TinyTune.app
+    cp -R "$APP" /Applications/
+    echo "Instalado: /Applications/TinyTune.app"
+fi

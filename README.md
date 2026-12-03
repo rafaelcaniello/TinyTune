@@ -24,7 +24,7 @@ Requer **Spotify Premium**, porque os comandos de reprodução da Web API e o li
 
 ## Configuração
 
-1. Instale o librespot:
+1. Instale o librespot. Só é preciso para compilar, porque ele vai embutido no `.app`:
 
    ```bash
    brew install librespot
@@ -35,12 +35,15 @@ Requer **Spotify Premium**, porque os comandos de reprodução da Web API e o li
    - **APIs:** marque *Web API*
    - Copie o **Client ID**. Não é preciso client secret, porque o login usa PKCE.
 
-3. Gere e abra o app:
+3. Gere o app e instale em `/Applications`:
 
    ```bash
-   ./scripts/build-app.sh
-   open build/TinyTune.app
+   ./scripts/build-app.sh --install
    ```
+
+   Sem `--install`, o app fica só em `build/TinyTune.app`. O TinyTune **não** abre sozinho no login: abra pelo Launchpad ou pelo Spotlight.
+
+   A cada nova build, o macOS pede uma vez para o app acessar o Keychain, porque a assinatura é ad-hoc. Clique em **Sempre permitir**.
 
 4. Clique no ícone ♪ na barra de menu, cole o Client ID e toque em **Entrar com Spotify**.
 
@@ -55,7 +58,7 @@ São dois logins, ambos feitos uma única vez:
 
 As credenciais do player ficam em `~/Library/Application Support/TinyTune/librespot`, com permissão `700`, e são reaproveitadas nas próximas aberturas. Se o player der erro, use **Entrar de novo** no aviso do popover ou em **Ajustes**.
 
-Consumo medido: tocando música, cerca de 27 MB de RAM para o librespot e 118 MB para o app (RSS, inclui frameworks do sistema compartilhados).
+Consumo medido tocando música (memória do Monitor de Atividade): cerca de 44 MB para o app e 11 MB para o librespot.
 
 ## Segurança e privacidade
 
