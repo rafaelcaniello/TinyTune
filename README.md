@@ -24,11 +24,13 @@ Requer **Spotify Premium**, porque os comandos de reprodução da Web API e o li
 
 ## Configuração
 
-1. Instale o librespot. Só é preciso para compilar, porque ele vai embutido no `.app`:
+1. Compile o librespot que vai embutido no app: a v0.8.0 estável mais os patches em `patches/`. Requer Rust (`brew install rust`):
 
    ```bash
-   brew install librespot
+   ./scripts/build-librespot.sh
    ```
+
+   Patch atual: [librespot#1795](https://github.com/librespot-org/librespot/pull/1795). Sem ele, escolher uma música dentro de uma playlist pelo app do Spotify começava pela primeira música ([#1841](https://github.com/librespot-org/librespot/issues/1841)). Quando sair uma versão oficial com a correção, troque `LIBRESPOT_TAG` no script e remova o patch.
 
 2. Crie um app em [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard):
    - **Redirect URI:** `http://127.0.0.1:8765/callback`

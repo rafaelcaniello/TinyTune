@@ -9,9 +9,14 @@ cd "$(dirname "$0")/.."
 INSTALL=0
 [[ "${1:-}" == "--install" ]] && INSTALL=1
 
-LIBRESPOT="$(command -v librespot || true)"
+# Prefere o librespot com patches (scripts/build-librespot.sh); senão, o do Homebrew.
+LIBRESPOT="vendor/librespot/target/release/librespot"
+if [[ ! -x "$LIBRESPOT" ]]; then
+    LIBRESPOT="$(command -v librespot || true)"
+    echo "Aviso: usando librespot sem patches ($LIBRESPOT). Rode ./scripts/build-librespot.sh" >&2
+fi
 if [[ -z "$LIBRESPOT" ]]; then
-    echo "librespot não encontrado. Instale com: brew install librespot" >&2
+    echo "librespot não encontrado. Rode ./scripts/build-librespot.sh ou: brew install librespot" >&2
     exit 1
 fi
 
