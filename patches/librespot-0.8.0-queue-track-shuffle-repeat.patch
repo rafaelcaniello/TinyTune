@@ -1,0 +1,52 @@
+diff --git a/connect/src/state/handle.rs b/connect/src/state/handle.rs
+index e031410..5f8cdc3 100644
+--- a/connect/src/state/handle.rs
++++ b/connect/src/state/handle.rs
+@@ -26,14 +26,29 @@ impl ConnectState {
+             Some(current_index) => self.reset_playback_to_position(Some(current_index)),
+             None => {
+                 let ctx = self.get_context(ContextType::Default)?;
+-                let current_index = ConnectState::find_index_in_context(ctx, |c| {
++                match ConnectState::find_index_in_context(ctx, |c| {
+                     self.current_track(|t| c.uri == t.uri)
+-                })?;
+-                self.reset_playback_to_position(Some(current_index))
++                }) {
++                    Ok(current_index) => self.reset_playback_to_position(Some(current_index)),
++                    // The current track isn't part of the context (e.g. it was played from
++                    // the queue): keep it and continue with the context from its start.
++                    Err(_) => self.refill_next_tracks_keeping_current(),
++                }
+             }
+         }
+     }
+ 
++    /// Rebuilds the upcoming tracks from the context without touching the current
++    /// track or the user's queued tracks. Used when the current track can't be
++    /// found in the context, where `reset_playback_to_position` would fail.
++    fn refill_next_tracks_keeping_current(&mut self) -> Result<(), Error> {
++        self.fill_up_context = ContextType::Default;
++        self.clear_next_tracks();
++        self.fill_up_next_tracks()?;
++        self.update_restrictions();
++        Ok(())
++    }
++
+     pub fn handle_set_queue(&mut self, set_queue: SetQueueCommand) {
+         self.set_next_tracks(set_queue.next_tracks);
+         self.set_prev_tracks(set_queue.prev_tracks);
+@@ -50,8 +65,11 @@ impl ConnectState {
+         }
+ 
+         let ctx = self.get_context(ContextType::Default)?;
+-        let current_track =
+-            ConnectState::find_index_in_context(ctx, |t| self.current_track(|t| &t.uri) == &t.uri)?;
+-        self.reset_playback_to_position(Some(current_track))
++        match ConnectState::find_index_in_context(ctx, |t| self.current_track(|t| &t.uri) == &t.uri)
++        {
++            Ok(current_track) => self.reset_playback_to_position(Some(current_track)),
++            // Current track not in the context (played from the queue): just refill.
++            Err(_) => self.refill_next_tracks_keeping_current(),
++        }
+     }
+ }

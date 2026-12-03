@@ -6,6 +6,11 @@
 #   librespot-0.8.0-empty-track-uri.patch  -> PR librespot-org/librespot#1795
 #     Ao escolher uma música numa playlist pelo app do Spotify, o comando chega com
 #     o URI da faixa vazio e a 0.8.0 começava pela primeira música (issue #1841).
+#   librespot-0.8.0-queue-track-shuffle-repeat.patch  -> correção própria
+#     Com a música atual vinda da fila (fora da playlist/álbum), desligar o aleatório
+#     ou mudar o repetir falhava com "could not find track None in context"
+#     (o Spotify mostrava "Restriction violated"). Agora mantém a música atual e
+#     refaz as próximas a partir do contexto.
 #
 # Requer Rust: brew install rust
 set -euo pipefail
